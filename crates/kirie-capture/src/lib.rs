@@ -2,7 +2,7 @@
 //! compositor's logical coordinates.
 
 mod activities;
-mod bus;
+pub mod bus;
 pub mod geometry;
 pub mod pixels;
 pub mod portal;

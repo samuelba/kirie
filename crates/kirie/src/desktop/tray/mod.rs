@@ -12,6 +12,7 @@ use std::time::{Duration, SystemTime};
 
 use iced::futures::StreamExt;
 use iced::futures::channel::mpsc::{self, UnboundedSender};
+use kirie_capture::bus;
 use semver::Version;
 use zbus::fdo::{self, RequestNameFlags, RequestNameReply};
 use zbus::{Connection, proxy};
@@ -243,11 +244,8 @@ async fn register(connection: &Connection) {
 /// Starts the tray icon in the background, unless one is shown already.
 pub async fn ensure() {
     let shown = async {
-        let connection = Connection::session().await?;
-        fdo::DBusProxy::new(&connection)
-            .await?
-            .name_has_owner(BUS_NAME.try_into()?)
-            .await
+        let connection = bus::session().await?;
+        bus::has_owner(&connection, BUS_NAME).await
     }
     .await;
     match shown {

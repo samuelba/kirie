@@ -63,8 +63,7 @@ pub fn launched() -> bool {
 pub async fn capture(edit: bool, cursor: bool) -> bool {
     let attempt = async {
         let connection = crate::bus::session().await?;
-        let dbus = zbus::fdo::DBusProxy::new(&connection).await?;
-        if !dbus.name_has_owner(BUS_NAME.try_into()?).await? {
+        if !crate::bus::has_owner(&connection, BUS_NAME).await? {
             return Ok::<_, zbus::Error>(false);
         }
         ShellProxy::new(&connection)

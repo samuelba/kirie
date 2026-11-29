@@ -38,7 +38,7 @@ pub fn open(target: impl AsRef<std::ffi::OsStr>) {
 pub async fn show_in_files(path: &Path) {
     let uri = file_uri(path);
     let shown = async {
-        let connection = zbus::Connection::session().await?;
+        let connection = kirie_capture::bus::session().await?;
         connection
             .call_method(
                 Some("org.freedesktop.FileManager1"),
