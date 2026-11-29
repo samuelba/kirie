@@ -5,6 +5,7 @@ use iced::widget::{Row, button, column, container, row, scrollable, svg, text, t
 use iced::{Background, Border, Element, Length};
 use kirie_annotate::emoji::{self, Emoji, Group, SKIN_TONES, SkinTone};
 use kirie_ui::icon::Icon;
+use kirie_ui::widget::ghost;
 use kirie_ui::{Palette, radius, space};
 
 const FILE: &str = "emojis.ron";
@@ -358,15 +359,7 @@ fn tab_button<'a>(tab: Tab, active: bool, palette: Palette) -> Element<'a, Event
         .height(TAB)
         .padding(0)
         .on_press(Event::Tab(tab))
-        .style(move |_, status| button::Style {
-            background: matches!(status, button::Status::Hovered | button::Status::Pressed)
-                .then_some(Background::Color(palette.surface[1])),
-            border: Border {
-                radius: radius::CONTROL.into(),
-                ..Border::default()
-            },
-            ..button::Style::default()
-        })
+        .style(ghost(palette, None))
         .into()
 }
 
@@ -383,22 +376,16 @@ fn cell(
         .height(size)
         .padding(0)
         .on_press(on_press)
-        .style(move |_, status| {
-            let background = match (chosen, status) {
-                (true, _) => Some(palette.accent.scale_alpha(0.2)),
-                (false, button::Status::Hovered) => Some(palette.surface[1]),
-                (false, button::Status::Pressed) => Some(palette.surface[2]),
-                _ => None,
-            };
+        .style(move |theme, status| {
+            let style =
+                ghost(palette, chosen.then(|| palette.accent.scale_alpha(0.2)))(theme, status);
             button::Style {
-                background: background.map(Background::Color),
-                text_color: palette.text,
                 border: Border {
                     color: palette.accent,
                     width: if chosen { 1.5 } else { 0.0 },
-                    radius: radius::CONTROL.into(),
+                    ..style.border
                 },
-                ..button::Style::default()
+                ..style
             }
         })
         .into()

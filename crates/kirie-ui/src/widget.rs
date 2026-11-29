@@ -78,25 +78,34 @@ fn square_button<'a, Message: Clone + 'a>(
         .height(side)
         .padding(0)
         .on_press_maybe(on_press)
-        .style(move |_, status| {
-            let background = match (active, status) {
-                (true, _) => Some(palette.accent),
-                (false, button::Status::Hovered) => Some(palette.surface[1]),
-                (false, button::Status::Pressed) => Some(palette.surface[2]),
-                _ => None,
-            };
-            button::Style {
-                background: background.map(Background::Color),
-                text_color: tint,
-                border: Border {
-                    radius: radius::CONTROL.into(),
-                    ..Border::default()
-                },
-                shadow: Shadow::default(),
-                snap: true,
-            }
-        });
+        .style(ghost(palette, active.then_some(palette.accent)));
     hint(control.into(), label, palette)
+}
+
+/// The look of a flat button: bare until hovered or pressed, and filled with `selected` while it
+/// is the chosen one.
+pub fn ghost(
+    palette: Palette,
+    selected: Option<Color>,
+) -> impl Fn(&iced::Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let background = match (selected, status) {
+            (Some(selected), _) => Some(selected),
+            (None, button::Status::Hovered) => Some(palette.surface[1]),
+            (None, button::Status::Pressed) => Some(palette.surface[2]),
+            _ => None,
+        };
+        button::Style {
+            background: background.map(Background::Color),
+            text_color: palette.text,
+            border: Border {
+                radius: radius::CONTROL.into(),
+                ..Border::default()
+            },
+            shadow: Shadow::default(),
+            snap: true,
+        }
+    }
 }
 
 /// A labeled button for the main action.
@@ -421,6 +430,26 @@ pub fn mix(a: Color, b: Color, amount: f32) -> Color {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ghosts_show_only_when_hovered_pressed_or_selected() {
+        let palette = Palette::DARK;
+        let theme = iced::Theme::Dark;
+        let background = |selected, status| ghost(palette, selected)(&theme, status).background;
+        assert_eq!(background(None, button::Status::Active), None);
+        assert_eq!(
+            background(None, button::Status::Hovered),
+            Some(Background::Color(palette.surface[1]))
+        );
+        assert_eq!(
+            background(None, button::Status::Pressed),
+            Some(Background::Color(palette.surface[2]))
+        );
+        assert_eq!(
+            background(Some(palette.accent), button::Status::Hovered),
+            Some(Background::Color(palette.accent))
+        );
+    }
 
     #[test]
     fn mixing_moves_between_colors() {
