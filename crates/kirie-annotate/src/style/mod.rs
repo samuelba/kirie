@@ -203,23 +203,7 @@ pub fn primitives(shape: &Shape, style: StyleId, unit: f64, stage: &Stage) -> Ve
     let turn = shape.turn();
     drawn
         .into_iter()
-        .map(|primitive| match primitive {
-            Primitive::Fill { path, color, rule } => Primitive::Fill {
-                path: turn * path,
-                color,
-                rule,
-            },
-            Primitive::Stroke { path, color, width } => Primitive::Stroke {
-                path: turn * path,
-                color,
-                width,
-            },
-            Primitive::Cover { path, color } => Primitive::Cover {
-                path: turn * path,
-                color,
-            },
-            other => other,
-        })
+        .map(|primitive| primitive.transformed(turn))
         .collect()
 }
 
