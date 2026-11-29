@@ -93,7 +93,8 @@ fn stroke(path: BezPath, context: &Context) -> Vec<Primitive> {
 
 /// A closed `path`, tinted inside when the mark is filled, then stroked.
 fn outlined(path: BezPath, context: &Context) -> Vec<Primitive> {
-    filled(&path, context)
+    context
+        .tinted(path.clone())
         .into_iter()
         .chain(stroke(path, context))
         .collect()
@@ -110,14 +111,6 @@ fn translated(path: &BezPath, by: Vec2) -> BezPath {
     let mut moved = path.clone();
     moved.apply_affine(kurbo::Affine::translate(by));
     moved
-}
-
-fn filled(path: &BezPath, context: &Context) -> Option<Primitive> {
-    context.paint.filled.then(|| Primitive::Fill {
-        path: path.clone(),
-        color: context.tint(),
-        rule: FillRule::NonZero,
-    })
 }
 
 fn arrow(from: Point, to: Point, context: &Context) -> Vec<Primitive> {

@@ -3,6 +3,7 @@
 use kurbo::{BezPath, Point, Rect, RoundedRect, Shape as _, Vec2};
 
 use super::{Context, Look, Rng, arrow_wings, ellipse_points, text_on, thin_out};
+use crate::geometry::corners;
 use crate::primitive::{Align, FillRule, Font, Primitive};
 use crate::shape::Rgba;
 
@@ -54,16 +55,11 @@ impl Look for Ink {
     fn rectangle(&self, rect: Rect, context: &Context) -> Vec<Primitive> {
         let mut rng = Rng::new(context.seed);
         let width = width(context);
-        let mut drawn: Vec<Primitive> =
-            tint(context, RoundedRect::from_rect(rect, 0.0).to_path(0.1))
-                .into_iter()
-                .collect();
-        let corners = [
-            Point::new(rect.x0, rect.y0),
-            Point::new(rect.x1, rect.y0),
-            Point::new(rect.x1, rect.y1),
-            Point::new(rect.x0, rect.y1),
-        ];
+        let mut drawn: Vec<Primitive> = context
+            .tinted(RoundedRect::from_rect(rect, 0.0).to_path(0.1))
+            .into_iter()
+            .collect();
+        let corners = corners(rect);
         for index in 0..4 {
             let (a, b) = (corners[index], corners[(index + 1) % 4]);
             let along = (b - a).normalize();
@@ -78,7 +74,8 @@ impl Look for Ink {
 
     fn ellipse(&self, rect: Rect, context: &Context) -> Vec<Primitive> {
         let mut rng = Rng::new(context.seed);
-        tint(context, kurbo::Ellipse::from_rect(rect).to_path(0.1))
+        context
+            .tinted(kurbo::Ellipse::from_rect(rect).to_path(0.1))
             .into_iter()
             .chain([ink(enso(&mut rng, rect, width(context)), context)])
             .collect()
@@ -130,14 +127,6 @@ fn ink(path: BezPath, context: &Context) -> Primitive {
         color: context.color(),
         rule: FillRule::NonZero,
     }
-}
-
-fn tint(context: &Context, path: BezPath) -> Option<Primitive> {
-    context.paint.filled.then(|| Primitive::Fill {
-        path,
-        color: context.tint(),
-        rule: FillRule::NonZero,
-    })
 }
 
 /// An open circle in one sweep of the brush, leaving a gap where it lifts.

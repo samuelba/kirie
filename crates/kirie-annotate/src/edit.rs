@@ -3,6 +3,7 @@
 
 use kurbo::{Affine, Point, Rect, Vec2};
 
+use crate::geometry::{corners, snap_45};
 use crate::shape::{Kind, Shape};
 
 /// A handle on a picked mark.
@@ -123,7 +124,7 @@ pub fn drag(origin: &Shape, grip: Grip, to: Point, constrain: bool) -> Shape {
         }
         (Kind::Arrow { from, to: end } | Kind::Line { from, to: end }, Grip::Start | Grip::End) => {
             let fixed = if grip == Grip::Start { *end } else { *from };
-            let moved = if constrain { snap(fixed, to) } else { to };
+            let moved = if constrain { snap_45(fixed, to) } else { to };
             let (from, end) = if grip == Grip::Start {
                 (moved, fixed)
             } else {
@@ -256,22 +257,6 @@ fn fit(from: Rect, to: Rect) -> Affine {
     Affine::translate(-from.origin().to_vec2())
         .then_scale_non_uniform(sx, sy)
         .then_translate(to.origin().to_vec2())
-}
-
-fn snap(fixed: Point, moved: Point) -> Point {
-    let delta = moved - fixed;
-    let step = std::f64::consts::FRAC_PI_4;
-    let angle = (delta.atan2() / step).round() * step;
-    fixed + Vec2::from_angle(angle) * delta.hypot()
-}
-
-fn corners(rect: Rect) -> [Point; 4] {
-    [
-        Point::new(rect.x0, rect.y0),
-        Point::new(rect.x1, rect.y0),
-        Point::new(rect.x1, rect.y1),
-        Point::new(rect.x0, rect.y1),
-    ]
 }
 
 fn edges(rect: Rect) -> [Point; 4] {

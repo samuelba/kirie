@@ -128,24 +128,20 @@ fn shifted(pixel: [u8; 4], shift: i32) -> [u8; 4] {
 }
 
 /// Random shifts no one can replay: seeded afresh from the system for every effect.
-struct Noise(u64);
+struct Noise(crate::rng::SplitMix64);
 
 impl Noise {
     fn new() -> Self {
         use std::hash::BuildHasher as _;
-        Self(std::hash::RandomState::new().hash_one(std::time::Instant::now()))
+        let state = std::hash::RandomState::new().hash_one(std::time::Instant::now());
+        Self(crate::rng::SplitMix64::new(state))
     }
 
     /// A shift in `-SHIFT..=SHIFT`.
     fn shift(&mut self) -> i32 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^= z >> 31;
         let span = u64::from(SHIFT.unsigned_abs() * 2 + 1);
         #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-        let drawn = (z % span) as i32;
+        let drawn = (self.0.next() % span) as i32;
         drawn - SHIFT
     }
 }

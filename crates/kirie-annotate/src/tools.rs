@@ -4,6 +4,7 @@
 use kurbo::{Point, Rect, Vec2};
 
 use crate::document::{Document, Op};
+use crate::geometry::snap_45;
 use crate::shape::{Kind, Paint, Shape, ShapeId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -452,14 +453,6 @@ fn constrained(tool: Tool, start: Point, at: Point) -> Point {
 }
 
 /// `at`, moved onto the nearest multiple of 45° around `start`.
-fn snap_45(start: Point, at: Point) -> Point {
-    let delta = at - start;
-    let length = delta.hypot();
-    let step = std::f64::consts::FRAC_PI_4;
-    let angle = (delta.atan2() / step).round() * step;
-    start + Vec2::from_angle(angle) * length
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

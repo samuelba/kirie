@@ -4,6 +4,7 @@
 use kurbo::{BezPath, PathEl, Point, Rect, Vec2};
 
 use super::{Context, Look, Rng, arrow_wings, ellipse_points, smooth};
+use crate::geometry::corners;
 use crate::primitive::{Align, FillRule, Font, Primitive};
 use crate::shape::Rgba;
 
@@ -157,15 +158,6 @@ fn strokes(paths: Vec<BezPath>, context: &Context) -> Vec<Primitive> {
         .into_iter()
         .map(|path| stroke(path, context))
         .collect()
-}
-
-fn corners(rect: Rect) -> [Point; 4] {
-    [
-        Point::new(rect.x0, rect.y0),
-        Point::new(rect.x1, rect.y0),
-        Point::new(rect.x1, rect.y1),
-        Point::new(rect.x0, rect.y1),
-    ]
 }
 
 fn jitter(rng: &mut Rng, amount: f64) -> Vec2 {
