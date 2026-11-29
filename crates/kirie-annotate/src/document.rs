@@ -205,16 +205,9 @@ fn lies_within(kind: &Kind, area: Rect) -> bool {
         Kind::Bubble { center, tail, .. } => inside(center) && inside(tail),
         Kind::Text { at, .. } | Kind::Counter { at, .. } => inside(at),
         Kind::Pen { points } | Kind::Highlighter { points } => points.iter().all(inside),
-        Kind::Rectangle { rect }
-        | Kind::Ellipse { rect }
-        | Kind::Blur { rect }
-        | Kind::Pixelate { rect }
-        | Kind::Redact { rect }
-        | Kind::Spotlight { rect }
-        | Kind::Sticker { rect, .. }
-        | Kind::Image { rect, .. } => {
+        boxed => boxed.rect().is_some_and(|rect| {
             inside(&Point::new(rect.x0, rect.y0)) && inside(&Point::new(rect.x1, rect.y1))
-        }
+        }),
     }
 }
 

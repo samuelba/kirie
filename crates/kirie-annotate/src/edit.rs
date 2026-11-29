@@ -168,7 +168,7 @@ pub fn drag(origin: &Shape, grip: Grip, to: Point, constrain: bool) -> Shape {
             }
         }
         (kind, Grip::Corner(_) | Grip::Edge(_)) => {
-            let Some(rect) = rect_of(kind) else {
+            let Some(rect) = kind.rect().map(|rect| rect.abs()) else {
                 return origin.clone();
             };
             // Resize in the mark's own frame, then put it back so the far side stays put.
@@ -186,45 +186,11 @@ pub fn drag(origin: &Shape, grip: Grip, to: Point, constrain: bool) -> Shape {
             let center = turn * local.center();
             let placed = local + (center - local.center());
             Shape {
-                kind: with_rect(kind, placed),
+                kind: kind.with_rect(placed),
                 ..origin.clone()
             }
         }
         _ => origin.clone(),
-    }
-}
-
-fn rect_of(kind: &Kind) -> Option<Rect> {
-    match kind {
-        Kind::Rectangle { rect }
-        | Kind::Ellipse { rect }
-        | Kind::Redact { rect }
-        | Kind::Blur { rect }
-        | Kind::Pixelate { rect }
-        | Kind::Spotlight { rect }
-        | Kind::Sticker { rect, .. }
-        | Kind::Image { rect, .. } => Some(rect.abs()),
-        _ => None,
-    }
-}
-
-fn with_rect(kind: &Kind, rect: Rect) -> Kind {
-    match kind {
-        Kind::Rectangle { .. } => Kind::Rectangle { rect },
-        Kind::Ellipse { .. } => Kind::Ellipse { rect },
-        Kind::Redact { .. } => Kind::Redact { rect },
-        Kind::Blur { .. } => Kind::Blur { rect },
-        Kind::Pixelate { .. } => Kind::Pixelate { rect },
-        Kind::Spotlight { .. } => Kind::Spotlight { rect },
-        Kind::Image { pixels, .. } => Kind::Image {
-            rect,
-            pixels: pixels.clone(),
-        },
-        Kind::Sticker { emoji, .. } => Kind::Sticker {
-            rect,
-            emoji: emoji.clone(),
-        },
-        other => other.clone(),
     }
 }
 

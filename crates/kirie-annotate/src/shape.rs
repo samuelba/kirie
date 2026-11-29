@@ -347,6 +347,18 @@ impl Kind {
     pub fn bounds(&self) -> Rect {
         match self {
             Kind::Arrow { from, to } | Kind::Line { from, to } => Rect::from_points(*from, *to),
+            Kind::Pen { points } | Kind::Highlighter { points } => points_bounds(points),
+            Kind::Text { at, .. } => Rect::from_origin_size(*at, (0.0, 0.0)),
+            Kind::Bubble { center, tail, .. } => Rect::from_points(*center, *tail),
+            Kind::Counter { at, .. } => Rect::from_center_size(*at, (28.0, 28.0)),
+            boxed => boxed.rect().unwrap_or_default().abs(),
+        }
+    }
+
+    /// The box the mark fills, for the kinds placed by one: boxes, ellipses, effects, redactions,
+    /// stickers and pictures.
+    pub fn rect(&self) -> Option<Rect> {
+        match self {
             Kind::Rectangle { rect }
             | Kind::Ellipse { rect }
             | Kind::Blur { rect }
@@ -354,105 +366,70 @@ impl Kind {
             | Kind::Redact { rect }
             | Kind::Spotlight { rect }
             | Kind::Sticker { rect, .. }
-            | Kind::Image { rect, .. } => rect.abs(),
-            Kind::Pen { points } | Kind::Highlighter { points } => points_bounds(points),
-            Kind::Text { at, .. } => Rect::from_origin_size(*at, (0.0, 0.0)),
-            Kind::Bubble { center, tail, .. } => Rect::from_points(*center, *tail),
-            Kind::Counter { at, .. } => Rect::from_center_size(*at, (28.0, 28.0)),
+            | Kind::Image { rect, .. } => Some(*rect),
+            _ => None,
         }
+    }
+
+    fn rect_mut(&mut self) -> Option<&mut Rect> {
+        match self {
+            Kind::Rectangle { rect }
+            | Kind::Ellipse { rect }
+            | Kind::Blur { rect }
+            | Kind::Pixelate { rect }
+            | Kind::Redact { rect }
+            | Kind::Spotlight { rect }
+            | Kind::Sticker { rect, .. }
+            | Kind::Image { rect, .. } => Some(rect),
+            _ => None,
+        }
+    }
+
+    /// The same mark filling `rect`; a mark not placed by a box stays as it is.
+    #[must_use]
+    pub fn with_rect(&self, rect: Rect) -> Kind {
+        let mut kind = self.clone();
+        if let Some(placed) = kind.rect_mut() {
+            *placed = rect;
+        }
+        kind
     }
 
     /// The same mark moved by `by`.
     #[must_use]
     pub fn translated(&self, by: Vec2) -> Kind {
-        let points = |points: &[Point]| points.iter().map(|point| *point + by).collect();
-        match self {
-            Kind::Arrow { from, to } => Kind::Arrow {
-                from: *from + by,
-                to: *to + by,
-            },
-            Kind::Line { from, to } => Kind::Line {
-                from: *from + by,
-                to: *to + by,
-            },
-            Kind::Rectangle { rect } => Kind::Rectangle { rect: *rect + by },
-            Kind::Ellipse { rect } => Kind::Ellipse { rect: *rect + by },
-            Kind::Blur { rect } => Kind::Blur { rect: *rect + by },
-            Kind::Pixelate { rect } => Kind::Pixelate { rect: *rect + by },
-            Kind::Redact { rect } => Kind::Redact { rect: *rect + by },
-            Kind::Spotlight { rect } => Kind::Spotlight { rect: *rect + by },
-            Kind::Image { rect, pixels } => Kind::Image {
-                rect: *rect + by,
-                pixels: pixels.clone(),
-            },
-            Kind::Sticker { rect, emoji } => Kind::Sticker {
-                rect: *rect + by,
-                emoji: emoji.clone(),
-            },
-            Kind::Pen { points: p } => Kind::Pen { points: points(p) },
-            Kind::Highlighter { points: p } => Kind::Highlighter { points: points(p) },
-            Kind::Text { at, text } => Kind::Text {
-                at: *at + by,
-                text: text.clone(),
-            },
-            Kind::Bubble { center, tail, text } => Kind::Bubble {
-                center: *center + by,
-                tail: *tail + by,
-                text: text.clone(),
-            },
-            Kind::Counter { at, number } => Kind::Counter {
-                at: *at + by,
-                number: *number,
-            },
-        }
+        self.transformed(kurbo::Affine::translate(by))
     }
 
     /// The same mark under a scale and translation, as when desktop coordinates become image
     /// pixels.
     #[must_use]
     pub fn transformed(&self, transform: kurbo::Affine) -> Kind {
-        let point = |point: &Point| transform * *point;
-        let rect = |rect: &Rect| transform.transform_rect_bbox(rect.abs());
-        let points = |points: &[Point]| points.iter().map(point).collect();
-        match self {
-            Kind::Arrow { from, to } => Kind::Arrow {
-                from: point(from),
-                to: point(to),
-            },
-            Kind::Line { from, to } => Kind::Line {
-                from: point(from),
-                to: point(to),
-            },
-            Kind::Rectangle { rect: r } => Kind::Rectangle { rect: rect(r) },
-            Kind::Ellipse { rect: r } => Kind::Ellipse { rect: rect(r) },
-            Kind::Blur { rect: r } => Kind::Blur { rect: rect(r) },
-            Kind::Pixelate { rect: r } => Kind::Pixelate { rect: rect(r) },
-            Kind::Redact { rect: r } => Kind::Redact { rect: rect(r) },
-            Kind::Spotlight { rect: r } => Kind::Spotlight { rect: rect(r) },
-            Kind::Image { rect: r, pixels } => Kind::Image {
-                rect: rect(r),
-                pixels: pixels.clone(),
-            },
-            Kind::Sticker { rect: r, emoji } => Kind::Sticker {
-                rect: rect(r),
-                emoji: emoji.clone(),
-            },
-            Kind::Pen { points: p } => Kind::Pen { points: points(p) },
-            Kind::Highlighter { points: p } => Kind::Highlighter { points: points(p) },
-            Kind::Text { at, text } => Kind::Text {
-                at: point(at),
-                text: text.clone(),
-            },
-            Kind::Bubble { center, tail, text } => Kind::Bubble {
-                center: point(center),
-                tail: point(tail),
-                text: text.clone(),
-            },
-            Kind::Counter { at, number } => Kind::Counter {
-                at: point(at),
-                number: *number,
-            },
+        let mut kind = self.clone();
+        match &mut kind {
+            Kind::Arrow { from, to }
+            | Kind::Line { from, to }
+            | Kind::Bubble {
+                center: from,
+                tail: to,
+                ..
+            } => {
+                *from = transform * *from;
+                *to = transform * *to;
+            }
+            Kind::Pen { points } | Kind::Highlighter { points } => {
+                for point in points {
+                    *point = transform * *point;
+                }
+            }
+            Kind::Text { at, .. } | Kind::Counter { at, .. } => *at = transform * *at,
+            boxed => {
+                if let Some(rect) = boxed.rect_mut() {
+                    *rect = transform.transform_rect_bbox(rect.abs());
+                }
+            }
         }
+        kind
     }
 
     /// Whether the mark works on the pixels under it rather than drawing on top.
@@ -676,6 +653,29 @@ mod tests {
             let moved = kind.translated(by);
             assert_eq!(moved.bounds().origin(), kind.bounds().origin() + by);
         }
+    }
+
+    #[test]
+    fn only_boxed_marks_take_a_new_rect() {
+        let wide = Rect::new(0.0, 0.0, 30.0, 10.0);
+        let sticker = Kind::Sticker {
+            rect: unit(),
+            emoji: "x".into(),
+        };
+        assert_eq!(sticker.rect(), Some(unit()));
+        assert_eq!(
+            sticker.with_rect(wide),
+            Kind::Sticker {
+                rect: wide,
+                emoji: "x".into()
+            }
+        );
+        let text = Kind::Text {
+            at: Point::ORIGIN,
+            text: "x".into(),
+        };
+        assert_eq!(text.rect(), None);
+        assert_eq!(text.with_rect(wide), text);
     }
 
     #[test]
