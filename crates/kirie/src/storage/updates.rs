@@ -15,7 +15,7 @@ pub fn wanted(version: &Version) -> bool {
 
 /// Whether the user chose to skip exactly this version.
 pub fn is_skipped(version: &Version) -> bool {
-    crate::storage::store::state_path(SKIPPED_FILE).is_some_and(|path| skipped_at(&path, version))
+    crate::storage::paths::state(SKIPPED_FILE).is_some_and(|path| skipped_at(&path, version))
 }
 
 fn skipped_at(path: &Path, version: &Version) -> bool {
@@ -24,7 +24,7 @@ fn skipped_at(path: &Path, version: &Version) -> bool {
 
 /// Remembers that the user does not want to hear about `version` again.
 pub fn skip(version: &Version) {
-    if let Some(path) = crate::storage::store::state_path(SKIPPED_FILE) {
+    if let Some(path) = crate::storage::paths::state(SKIPPED_FILE) {
         skip_at(&path, version);
     }
 }

@@ -3,124 +3,161 @@
 
 use kurbo::{BezPath, PathEl, Point, Rect, Vec2};
 
-use super::{Context, Rng, arrow_wings, ellipse_points, smooth};
+use super::{Context, Look, Rng, arrow_wings, ellipse_points, smooth};
+use crate::geometry::corners;
 use crate::primitive::{Align, FillRule, Font, Primitive};
-use crate::shape::{Kind, Rgba};
+use crate::shape::Rgba;
 
-/// What redactions are filled with.
-pub(super) const REDACT: Rgba = Rgba::rgb(0x1e, 0x1e, 0x1e);
+/// Every line drawn twice by an unsteady hand, closed shapes hatched, text in handwriting.
+pub(super) struct Sketch;
 
 /// The hatching angle, as in rough.js.
 const HACHURE_ANGLE: f64 = -41.0;
 
-pub(super) fn primitives(kind: &Kind, context: &Context) -> Vec<Primitive> {
-    let mut rng = Rng::new(context.seed);
-    let width = context.width() * 0.7;
-    let color = context.color();
-    let stroke = |path: BezPath| Primitive::Stroke { path, color, width };
-    match kind {
-        Kind::Line { from, to } => double_line(&mut rng, *from, *to, context.unit, width)
-            .into_iter()
-            .map(stroke)
-            .collect(),
-        Kind::Arrow { from, to } => {
-            let mut paths = double_line(&mut rng, *from, *to, context.unit, width);
-            let head = (context.width() * 4.0).max(16.0 * context.unit);
-            if let Some((left, right)) = arrow_wings(*from, *to, head, 0.5) {
-                paths.extend(double_line(&mut rng, *to, left, context.unit, width));
-                paths.extend(double_line(&mut rng, *to, right, context.unit, width));
-            }
-            paths.into_iter().map(stroke).collect()
+impl Look for Sketch {
+    fn redact_color(&self) -> Rgba {
+        Rgba::rgb(0x1e, 0x1e, 0x1e)
+    }
+
+    fn line(&self, from: Point, to: Point, context: &Context) -> Vec<Primitive> {
+        let mut rng = Rng::new(context.seed);
+        strokes(
+            double_line(&mut rng, from, to, context.unit, width(context)),
+            context,
+        )
+    }
+
+    fn arrow(&self, from: Point, to: Point, context: &Context) -> Vec<Primitive> {
+        let mut rng = Rng::new(context.seed);
+        let width = width(context);
+        let mut paths = double_line(&mut rng, from, to, context.unit, width);
+        let head = (context.width() * 4.0).max(16.0 * context.unit);
+        if let Some((left, right)) = arrow_wings(from, to, head, 0.5) {
+            paths.extend(double_line(&mut rng, to, left, context.unit, width));
+            paths.extend(double_line(&mut rng, to, right, context.unit, width));
         }
-        Kind::Rectangle { rect } => {
-            let corners = corners(rect.abs());
-            let mut drawn = hachure(&mut rng, &corners, context);
-            for index in 0..4 {
-                let (a, b) = (corners[index], corners[(index + 1) % 4]);
-                let overshoot = (b - a).normalize() * 3.0 * context.unit;
-                drawn.extend(
-                    double_line(
-                        &mut rng,
-                        a - overshoot * 0.5,
-                        b + overshoot,
-                        context.unit,
-                        width,
-                    )
-                    .into_iter()
-                    .map(stroke),
-                );
-            }
-            drawn
+        strokes(paths, context)
+    }
+
+    fn rectangle(&self, rect: Rect, context: &Context) -> Vec<Primitive> {
+        let mut rng = Rng::new(context.seed);
+        let corners = corners(rect);
+        let mut drawn = hachure(&mut rng, &corners, context);
+        for index in 0..4 {
+            let (a, b) = (corners[index], corners[(index + 1) % 4]);
+            let overshoot = (b - a).normalize() * 3.0 * context.unit;
+            let passes = double_line(
+                &mut rng,
+                a - overshoot * 0.5,
+                b + overshoot,
+                context.unit,
+                width(context),
+            );
+            drawn.extend(strokes(passes, context));
         }
-        Kind::Ellipse { rect } => {
-            let rect = rect.abs();
-            let outline = ellipse_points(rect, 48, 0.0, std::f64::consts::TAU);
-            let mut drawn = hachure(&mut rng, &outline, context);
-            for _ in 0..2 {
-                drawn.push(stroke(rough_ellipse(&mut rng, rect, context.unit)));
-            }
-            drawn
+        drawn
+    }
+
+    fn ellipse(&self, rect: Rect, context: &Context) -> Vec<Primitive> {
+        let mut rng = Rng::new(context.seed);
+        let outline = ellipse_points(rect, 48, 0.0, std::f64::consts::TAU);
+        let mut drawn = hachure(&mut rng, &outline, context);
+        for _ in 0..2 {
+            drawn.push(stroke(rough_ellipse(&mut rng, rect, context.unit), context));
         }
-        Kind::Pen { points } => vec![stroke(smooth(points))],
-        Kind::Highlighter { points } => vec![super::marker(points, context)],
-        Kind::Counter { at, number } => {
-            let radius = context.counter_radius();
-            let rect = Rect::from_center_size(*at, (radius * 2.0, radius * 2.0));
-            vec![
-                Primitive::Fill {
-                    path: kurbo::Shape::to_path(&kurbo::Circle::new(*at, radius), 0.1),
-                    color: Rgba::rgb(0xff, 0xff, 0xff).with_alpha(0xe6),
-                    rule: FillRule::NonZero,
-                },
-                stroke(rough_ellipse(&mut rng, rect, context.unit)),
-                stroke(rough_ellipse(&mut rng, rect, context.unit)),
-                Primitive::Text {
-                    at: *at,
-                    text: number.to_string(),
-                    size: radius * 1.6,
-                    color,
-                    font: Font::Hand,
-                    align: Align::Left,
-                    halo: None,
-                    centered: true,
-                },
-            ]
-        }
-        Kind::Redact { rect } => {
-            let corners = corners(rect.abs());
-            let mut path = BezPath::new();
-            for (index, corner) in corners.iter().enumerate() {
-                let point = *corner + jitter(&mut rng, 1.5 * context.unit);
-                if index == 0 {
-                    path.move_to(point);
-                } else {
-                    path.line_to(point);
-                }
-            }
-            path.close_path();
-            vec![Primitive::Fill {
-                path,
-                color: REDACT,
+        drawn
+    }
+
+    fn pen(&self, points: &[Point], context: &Context) -> Vec<Primitive> {
+        vec![stroke(smooth(points), context)]
+    }
+
+    fn counter(&self, at: Point, number: u32, context: &Context) -> Vec<Primitive> {
+        let mut rng = Rng::new(context.seed);
+        let radius = context.counter_radius();
+        let rect = Rect::from_center_size(at, (radius * 2.0, radius * 2.0));
+        vec![
+            Primitive::Fill {
+                path: kurbo::Shape::to_path(&kurbo::Circle::new(at, radius), 0.1),
+                color: Rgba::rgb(0xff, 0xff, 0xff).with_alpha(0xe6),
                 rule: FillRule::NonZero,
-            }]
+            },
+            stroke(rough_ellipse(&mut rng, rect, context.unit), context),
+            stroke(rough_ellipse(&mut rng, rect, context.unit), context),
+            Primitive::Text {
+                at,
+                text: number.to_string(),
+                size: radius * 1.6,
+                color: context.color(),
+                font: Font::Hand,
+                align: Align::Left,
+                halo: None,
+                centered: true,
+            },
+        ]
+    }
+
+    fn redact(&self, rect: Rect, context: &Context) -> Vec<Primitive> {
+        let mut rng = Rng::new(context.seed);
+        let mut path = BezPath::new();
+        for (index, corner) in corners(rect).iter().enumerate() {
+            let point = *corner + jitter(&mut rng, 1.5 * context.unit);
+            if index == 0 {
+                path.move_to(point);
+            } else {
+                path.line_to(point);
+            }
         }
-        Kind::Text { .. }
-        | Kind::Bubble { .. }
-        | Kind::Blur { .. }
-        | Kind::Pixelate { .. }
-        | Kind::Spotlight { .. }
-        | Kind::Sticker { .. }
-        | Kind::Image { .. } => Vec::new(),
+        path.close_path();
+        vec![Primitive::Fill {
+            path,
+            color: self.redact_color(),
+            rule: FillRule::NonZero,
+        }]
+    }
+
+    /// The outline with every point nudged, as if cut out by hand.
+    fn bubble(&self, outline: BezPath, context: &Context) -> Vec<Primitive> {
+        let mut rng = Rng::new(context.seed);
+        let amount = 1.5 * context.unit;
+        let mut nudge = |point: Point| point + jitter(&mut rng, amount);
+        let path: BezPath = outline
+            .elements()
+            .iter()
+            .map(|element| match *element {
+                PathEl::MoveTo(p) => PathEl::MoveTo(nudge(p)),
+                PathEl::LineTo(p) => PathEl::LineTo(nudge(p)),
+                PathEl::QuadTo(a, p) => PathEl::QuadTo(nudge(a), nudge(p)),
+                PathEl::CurveTo(a, b, p) => PathEl::CurveTo(nudge(a), nudge(b), nudge(p)),
+                PathEl::ClosePath => PathEl::ClosePath,
+            })
+            .collect();
+        vec![Primitive::Fill {
+            path,
+            color: context.color(),
+            rule: FillRule::NonZero,
+        }]
     }
 }
 
-fn corners(rect: Rect) -> [Point; 4] {
-    [
-        Point::new(rect.x0, rect.y0),
-        Point::new(rect.x1, rect.y0),
-        Point::new(rect.x1, rect.y1),
-        Point::new(rect.x0, rect.y1),
-    ]
+/// How wide a pencil line of this mark is.
+fn width(context: &Context) -> f64 {
+    context.width() * 0.7
+}
+
+fn stroke(path: BezPath, context: &Context) -> Primitive {
+    Primitive::Stroke {
+        path,
+        color: context.color(),
+        width: width(context),
+    }
+}
+
+fn strokes(paths: Vec<BezPath>, context: &Context) -> Vec<Primitive> {
+    paths
+        .into_iter()
+        .map(|path| stroke(path, context))
+        .collect()
 }
 
 fn jitter(rng: &mut Rng, amount: f64) -> Vec2 {
@@ -227,29 +264,6 @@ fn hachure_segments(polygon: &[Point], gap: f64) -> Vec<(Point, Point)> {
         y += gap;
     }
     segments
-}
-
-/// A speech bubble with every point of its outline nudged, as if cut out by hand.
-pub(super) fn bubble(outline: &BezPath, context: &Context) -> Vec<Primitive> {
-    let mut rng = Rng::new(context.seed);
-    let amount = 1.5 * context.unit;
-    let mut nudge = |point: Point| point + jitter(&mut rng, amount);
-    let path: BezPath = outline
-        .elements()
-        .iter()
-        .map(|element| match *element {
-            PathEl::MoveTo(p) => PathEl::MoveTo(nudge(p)),
-            PathEl::LineTo(p) => PathEl::LineTo(nudge(p)),
-            PathEl::QuadTo(a, p) => PathEl::QuadTo(nudge(a), nudge(p)),
-            PathEl::CurveTo(a, b, p) => PathEl::CurveTo(nudge(a), nudge(b), nudge(p)),
-            PathEl::ClosePath => PathEl::ClosePath,
-        })
-        .collect();
-    vec![Primitive::Fill {
-        path,
-        color: context.color(),
-        rule: FillRule::NonZero,
-    }]
 }
 
 #[cfg(test)]

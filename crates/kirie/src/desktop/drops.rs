@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use iced::futures::Stream;
 use iced::futures::channel::mpsc;
-use wayland_client::backend::{Backend, ObjectId};
+use wayland_client::backend::ObjectId;
 use wayland_client::protocol::wl_data_device::{self, WlDataDevice};
 use wayland_client::protocol::wl_data_device_manager::{DndAction, WlDataDeviceManager};
 use wayland_client::protocol::wl_data_offer::{self, WlDataOffer};
@@ -256,16 +256,8 @@ pub async fn clipboard_kind(
         .filter(|(_, bytes)| !bytes.is_empty())
 }
 
-/// The Wayland display of `window`, as an address so it can cross to another thread.
-pub fn display(window: &dyn iced::window::Window) -> Option<usize> {
-    use iced::window::raw_window_handle::RawDisplayHandle;
-    match window.display_handle().ok()?.as_raw() {
-        RawDisplayHandle::Wayland(handle) => Some(handle.display.as_ptr().expose_provenance()),
-        _ => None,
-    }
-}
-
-/// What is dropped on the windows of `display`, for as long as the stream is kept, after the
+/// What is dropped on the windows of `display`, an address from
+/// [`wayland::display`](super::wayland::display), for as long as the stream is kept, after the
 /// [`Device`] that takes it.
 pub fn drops(display: usize) -> impl Stream<Item = Dropped> {
     let (sender, receiver) = mpsc::unbounded();
@@ -282,19 +274,8 @@ pub fn drops(display: usize) -> impl Stream<Item = Dropped> {
     receiver
 }
 
-#[expect(
-    unsafe_code,
-    reason = "drops reach only the connection that owns the window, which winit holds"
-)]
-fn connect(display: usize) -> Connection {
-    let display = std::ptr::with_exposed_provenance_mut(display);
-    // SAFETY: `display` is the wl_display of the editor's window, alive until the app exits,
-    // which also ends this thread; wayland-client keeps a queue of its own on it.
-    Connection::from_backend(unsafe { Backend::from_foreign_display(display) })
-}
-
 fn listen(display: usize, sender: mpsc::UnboundedSender<Dropped>) -> Result<(), String> {
-    let connection = connect(display);
+    let connection = super::wayland::join(display);
     let mut queue = connection.new_event_queue();
     let handle = queue.handle();
     connection.display().get_registry(&handle, ());

@@ -49,7 +49,8 @@ pub fn render(
     }
     let kept =
         Region::clamp(document.visible(), base.width(), base.height()).ok_or(RenderError::Empty)?;
-    let canvas = document.canvas();
+    let drawn = render_list(document);
+    let canvas = document.canvas_drawing(&drawn);
     let area = canvas.area();
     if !area.is_finite() || area > MAX_CANVAS_PIXELS {
         return Err(RenderError::TooLarge);
@@ -101,58 +102,14 @@ pub fn render(
         Transform::identity(),
         None,
     );
-    for primitive in render_list(document) {
-        draw(&mut pixmap, &shifted(primitive, shift), typesetter);
+    for primitive in drawn {
+        draw(
+            &mut pixmap,
+            &primitive.transformed(Affine::translate(shift)),
+            typesetter,
+        );
     }
     Ok(from_pixmap(&pixmap))
-}
-
-/// `primitive` moved `by`.
-fn shifted(primitive: Primitive, by: Vec2) -> Primitive {
-    let moved = Affine::translate(by);
-    match primitive {
-        Primitive::Fill { path, color, rule } => Primitive::Fill {
-            path: moved * path,
-            color,
-            rule,
-        },
-        Primitive::Stroke { path, color, width } => Primitive::Stroke {
-            path: moved * path,
-            color,
-            width,
-        },
-        Primitive::Cover { path, color } => Primitive::Cover {
-            path: moved * path,
-            color,
-        },
-        Primitive::Text {
-            at,
-            text,
-            size,
-            color,
-            font,
-            align,
-            halo,
-            centered,
-        } => Primitive::Text {
-            at: at + by,
-            text,
-            size,
-            color,
-            font,
-            align,
-            halo,
-            centered,
-        },
-        Primitive::Effect { rect, effect } => Primitive::Effect {
-            rect: rect + by,
-            effect,
-        },
-        Primitive::Image { rect, pixels } => Primitive::Image {
-            rect: rect + by,
-            pixels,
-        },
-    }
 }
 
 /// A soft shadow of `radius` under `picture`, fallen `drop` below it.

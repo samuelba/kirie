@@ -24,7 +24,7 @@ fn number(value: &OwnedVariant) -> Option<u32> {
 pub fn changes() -> impl Stream<Item = Scheme> {
     iced::stream::channel(4, async |mut output| {
         let watched = async {
-            let connection = zbus::Connection::session().await?;
+            let connection = kirie_capture::bus::session().await?;
             let settings = zbus::Proxy::new(
                 &connection,
                 "org.freedesktop.portal.Desktop",

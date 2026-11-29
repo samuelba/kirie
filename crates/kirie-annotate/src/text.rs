@@ -2,6 +2,8 @@
 //! painter and on every machine, whatever fonts are installed.
 
 use std::collections::HashMap;
+use std::rc::Rc;
+use std::sync::Arc;
 
 use cosmic_text::{
     Attrs, Buffer, Family, FontSystem, LayoutGlyph, Metrics, Shaping, SwashCache, fontdb,
@@ -28,7 +30,7 @@ pub struct Typesetter {
     scaler: ScaleContext,
     emoji: Option<fontdb::ID>,
     /// Text laid out at the origin, by text, font, size and alignment; redraws only move it.
-    layouts: HashMap<(String, Font, u64, Align), Layout>,
+    layouts: HashMap<(String, Font, u64, Align), Rc<Layout>>,
 }
 
 /// The outlines of set text: the plain glyphs take the text's color, the layers of color
@@ -99,7 +101,7 @@ impl Typesetter {
     pub fn new() -> Self {
         let mut db = fontdb::Database::new();
         for font in [INTER, CAVEAT, SOURCE_CODE_PRO, EMOJI_FONT] {
-            db.load_font_data(font.to_vec());
+            db.load_font_source(fontdb::Source::Binary(Arc::new(font)));
         }
         let emoji = db
             .faces()
@@ -125,7 +127,7 @@ impl Typesetter {
         align: Align,
         centered: bool,
     ) -> Outline {
-        let mut outline = self.layout(text, font, size, align).outline;
+        let mut outline = self.layout(text, font, size, align).outline.clone();
         let offset = if centered {
             at - outline.bounding_box().center()
         } else {
@@ -159,16 +161,16 @@ impl Typesetter {
         self.layout(text, font, size, Align::Left).size
     }
 
-    fn layout(&mut self, text: &str, font: Font, size: f64, align: Align) -> Layout {
+    fn layout(&mut self, text: &str, font: Font, size: f64, align: Align) -> Rc<Layout> {
         let key = (text.to_owned(), font, size.to_bits(), align);
         if let Some(layout) = self.layouts.get(&key) {
-            return layout.clone();
+            return Rc::clone(layout);
         }
-        let layout = self.lay_out(text, font, size, align);
+        let layout = Rc::new(self.lay_out(text, font, size, align));
         if self.layouts.len() >= LAYOUTS {
             self.layouts.clear();
         }
-        self.layouts.insert(key, layout.clone());
+        self.layouts.insert(key, Rc::clone(&layout));
         layout
     }
 
@@ -265,6 +267,11 @@ thread_local! {
 /// thread for code that has none of its own at hand.
 pub fn measure(text: &str, font: Font, size: f64) -> Size {
     MEASURER.with_borrow_mut(|typesetter| typesetter.measure(text, font, size))
+}
+
+/// Whether `text` sets as a single glyph of the emoji font, asked of the thread's typesetter.
+pub(crate) fn is_one_emoji(text: &str) -> bool {
+    MEASURER.with_borrow_mut(|typesetter| typesetter.is_one_emoji(text))
 }
 
 /// The palette index of a layer drawn in the text's own color.

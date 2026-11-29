@@ -1,13 +1,13 @@
 //! The colors offered for drawing: each style's shades of the standard colors, which can be
 //! changed, and custom colors kept for reuse, saved in `~/.config/kirie/colors.ron`.
 
-use std::path::PathBuf;
-
 use kirie_annotate::{PALETTE, Rgba, StyleId};
 use serde::{Deserialize, Serialize};
 
 /// Custom colors beyond this many drop the oldest.
 pub const MAX_CUSTOM: usize = 8;
+
+const FILE: &str = "colors.ron";
 
 type Defaults = [Rgba; PALETTE.len()];
 
@@ -135,7 +135,7 @@ impl Swatches {
 
     /// The saved colors, or the built-in ones when there are none or they cannot be read.
     pub fn load() -> Self {
-        path()
+        crate::storage::paths::config(FILE)
             .and_then(|path| crate::storage::store::read::<Stored>(&path))
             .map(|stored| Self::from_stored(&stored))
             .unwrap_or_default()
@@ -143,7 +143,7 @@ impl Swatches {
 
     /// Keeps the colors; tests keep nothing.
     pub fn save(&self) -> Result<(), String> {
-        let path = match path() {
+        let path = match crate::storage::paths::config(FILE) {
             Some(path) => path,
             None if cfg!(test) => return Ok(()),
             None => return Err("cannot find the config folder".to_owned()),
@@ -200,14 +200,6 @@ impl Stored {
     }
 }
 
-/// `~/.config/kirie/colors.ron`. Tests get none, so they never read or change the user's colors.
-fn path() -> Option<PathBuf> {
-    if cfg!(test) {
-        return None;
-    }
-    directories::BaseDirs::new().map(|dirs| dirs.config_dir().join("kirie/colors.ron"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,7 +209,6 @@ mod tests {
 
     #[test]
     fn tests_never_touch_the_users_colors() {
-        assert_eq!(path(), None);
         assert_eq!(Swatches::load(), Swatches::default());
         let mut picked = Swatches::default();
         picked.custom.push(TEAL);

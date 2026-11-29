@@ -205,6 +205,18 @@ fn area(rect: geometry::Rect) -> Rectangle {
     )
 }
 
+/// The capture under `at`, a point on the desktop, and the pixel of its image there.
+fn pixel_at(captures: &[Frame], at: Point) -> Option<(&Frame, i64, i64)> {
+    let capture = captures
+        .iter()
+        .find(|capture| area(capture.output.logical).contains(at))?;
+    let logical = capture.output.logical;
+    let scale = capture.scale();
+    #[allow(clippy::cast_possible_truncation)]
+    let pixel = |at: f32, from: i32| ((f64::from(at) - f64::from(from)) * scale).floor() as i64;
+    Some((capture, pixel(at.x, logical.x), pixel(at.y, logical.y)))
+}
+
 #[allow(clippy::cast_possible_truncation)]
 fn whole(area: Rectangle) -> geometry::Rect {
     let (x, y) = (area.x.round() as i32, area.y.round() as i32);
@@ -592,20 +604,13 @@ impl Overlay {
 
     /// Hands the picker the frozen screens' color at `at`.
     fn sample(&mut self, at: Point) {
-        let Some(capture) = self
-            .captures
-            .iter()
-            .find(|capture| area(capture.output.logical).contains(at))
-        else {
+        let Some((capture, column, row)) = pixel_at(&self.captures, at) else {
             return;
         };
-        let logical = capture.output.logical;
-        let scale = capture.scale();
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let pixel = |at: f32, from: i32| ((f64::from(at) - f64::from(from)) * scale).floor() as u32;
-        let Some(&::image::Rgba([r, g, b, _])) = capture
-            .image
-            .get_pixel_checked(pixel(at.x, logical.x), pixel(at.y, logical.y))
+        let Some(&::image::Rgba([r, g, b, _])) = u32::try_from(column)
+            .ok()
+            .zip(u32::try_from(row).ok())
+            .and_then(|(column, row)| capture.image.get_pixel_checked(column, row))
         else {
             return;
         };
@@ -812,7 +817,7 @@ const HANDOVER: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The data device of window `id`, through which it can offer the clipboard itself.
 fn clipboard_device(id: window::Id) -> Task<Message> {
-    window::run(id, crate::desktop::drops::display).then(|display| {
+    window::run(id, crate::desktop::wayland::display).then(|display| {
         display.map_or_else(Task::none, |display| {
             Task::run(crate::desktop::drops::drops(display), Message::Dropped)
         })
@@ -993,6 +998,23 @@ fn annotate<T>(change: impl Fn(T) -> Change + Clone) -> impl Fn(T) -> Message + 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pixels_are_found_on_the_screen_under_the_point() {
+        let screen = |x: i32, scale: u32| Frame {
+            output: kirie_capture::Output {
+                logical: geometry::Rect::new(x, 0, 100, 50),
+                ..kirie_capture::Output::default()
+            },
+            image: ::image::RgbaImage::new(100 * scale, 50 * scale),
+        };
+        let captures = [screen(0, 1), screen(100, 2)];
+        let (capture, column, row) = pixel_at(&captures, Point::new(10.5, 20.9)).unwrap();
+        assert_eq!((capture.output.logical.x, column, row), (0, 10, 20));
+        let (capture, column, row) = pixel_at(&captures, Point::new(150.25, 49.0)).unwrap();
+        assert_eq!((capture.output.logical.x, column, row), (100, 100, 98));
+        assert!(pixel_at(&captures, Point::new(250.0, 10.0)).is_none());
+    }
 
     #[test]
     fn no_screens_is_an_error_not_an_overlay() {

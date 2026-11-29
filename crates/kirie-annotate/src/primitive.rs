@@ -1,7 +1,7 @@
 //! What a style turns a mark into: paths, text and pixel effects that every painter draws the
 //! same way, so the editor shows exactly what gets saved.
 
-use kurbo::{BezPath, Point, Rect};
+use kurbo::{Affine, BezPath, Point, Rect};
 use serde::{Deserialize, Serialize};
 
 use crate::shape::Rgba;
@@ -124,4 +124,66 @@ pub enum Primitive {
         path: BezPath,
         color: Rgba,
     },
+}
+
+impl Primitive {
+    /// The same primitive under `transform`. Text and pixel boxes follow their anchor and box but
+    /// stay square to the image.
+    #[must_use]
+    pub fn transformed(mut self, transform: Affine) -> Primitive {
+        match &mut self {
+            Primitive::Fill { path, .. }
+            | Primitive::Stroke { path, .. }
+            | Primitive::Cover { path, .. } => path.apply_affine(transform),
+            Primitive::Text { at, .. } => *at = transform * *at,
+            Primitive::Effect { rect, .. } | Primitive::Image { rect, .. } => {
+                *rect = transform.transform_rect_bbox(*rect);
+            }
+        }
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kurbo::{Shape, Vec2};
+
+    #[test]
+    fn transforms_move_paths_anchors_and_boxes() {
+        let by = Affine::translate(Vec2::new(5.0, -5.0));
+        let unit = Rect::new(0.0, 0.0, 1.0, 1.0);
+        let Primitive::Stroke { path, .. } = (Primitive::Stroke {
+            path: unit.to_path(0.1),
+            color: Rgba::rgb(0, 0, 0),
+            width: 1.0,
+        })
+        .transformed(by) else {
+            panic!()
+        };
+        assert_eq!(path.bounding_box(), Rect::new(5.0, -5.0, 6.0, -4.0));
+        let Primitive::Text { at, .. } = (Primitive::Text {
+            at: Point::ORIGIN,
+            text: "a".into(),
+            size: 10.0,
+            color: Rgba::rgb(0, 0, 0),
+            font: Font::Sans,
+            align: Align::Left,
+            halo: None,
+            centered: false,
+        })
+        .transformed(by) else {
+            panic!()
+        };
+        assert_eq!(at, Point::new(5.0, -5.0));
+        let turned = Primitive::Effect {
+            rect: Rect::new(-1.0, -2.0, 1.0, 2.0),
+            effect: Effect::Blur { radius: 1.0 },
+        }
+        .transformed(Affine::rotate(std::f64::consts::FRAC_PI_2));
+        let Primitive::Effect { rect, .. } = turned else {
+            panic!()
+        };
+        assert!((rect.width() - 4.0).abs() < 1e-9 && (rect.height() - 2.0).abs() < 1e-9);
+    }
 }

@@ -153,21 +153,15 @@ impl From<Stored> for Rectangle {
 
 /// The remembered region, if there is one.
 fn load() -> Option<Rectangle> {
-    let path = crate::storage::store::state_path(FILE)?;
-    crate::storage::store::read::<Stored>(&path).map(Rectangle::from)
+    crate::storage::store::recall::<Stored>(FILE).map(Rectangle::from)
 }
 
 fn remember(region: Rectangle) {
-    let saved = crate::storage::store::state_path(FILE)
-        .ok_or_else(|| "cannot find the state folder".to_owned())
-        .and_then(|path| crate::storage::store::save(&path, &Stored::from(region)));
-    if let Err(error) = saved {
-        tracing::warn!(%error, "region not remembered");
-    }
+    crate::storage::store::keep(FILE, &Stored::from(region), "region");
 }
 
 fn forget() {
-    if let Some(path) = crate::storage::store::state_path(FILE)
+    if let Some(path) = crate::storage::paths::state(FILE)
         && let Err(error) = crate::storage::store::remove(&path)
     {
         tracing::warn!(%error, "region not forgotten");

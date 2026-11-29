@@ -16,6 +16,7 @@ use iced::widget::{button, column, container, row, svg, text};
 use kirie_annotate::emoji::{self, Emoji, SkinTone};
 use kirie_annotate::{Document, Kind, Op, Paint, Shape, ShapeId};
 use kirie_ui::icon::Icon;
+use kirie_ui::widget::ghost;
 use kirie_ui::{Palette, radius, space};
 
 use crate::annotate::emoji_picker::{self, EmojiPicker};
@@ -550,21 +551,10 @@ fn offers<'a, Message: Clone + 'a>(
         .width(iced::Length::Fill)
         .padding([2.0, space::S])
         .on_press(on_choice(Choice::Pick(index)))
-        .style(move |_, status| button::Style {
-            background: (selected || status == button::Status::Hovered).then(|| {
-                iced::Background::Color(if selected {
-                    palette.accent.scale_alpha(0.35)
-                } else {
-                    palette.surface[1]
-                })
-            }),
-            text_color: palette.text,
-            border: iced::Border {
-                radius: radius::CONTROL.into(),
-                ..iced::Border::default()
-            },
-            ..button::Style::default()
-        })
+        .style(ghost(
+            palette,
+            selected.then(|| palette.accent.scale_alpha(0.35)),
+        ))
         .into()
     });
     panel(column(rows).spacing(2), palette)

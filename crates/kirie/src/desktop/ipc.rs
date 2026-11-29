@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use iced::futures::channel::mpsc::{UnboundedSender, unbounded};
 use iced::futures::{SinkExt as _, Stream, StreamExt as _};
+use kirie_capture::bus;
 use zbus::{connection, fdo, interface, proxy};
 
 pub const BUS_NAME: &str = "dev.samuelba.Kirie";
@@ -87,17 +88,23 @@ fn token_of(token: &str) -> Option<String> {
     (!token.is_empty()).then(|| token.to_owned())
 }
 
+/// The running editor, if there is one.
+async fn editor() -> zbus::Result<Option<KirieProxy<'static>>> {
+    let connection = bus::session().await?;
+    if !bus::has_owner(&connection, BUS_NAME).await? {
+        return Ok(None);
+    }
+    KirieProxy::new(&connection).await.map(Some)
+}
+
 /// Hands `path` (or nothing, to just raise the window) to a running editor, with the activation
 /// `token` this Kirie was started with. True when one took it.
 pub async fn hand_over(path: Option<&Path>, token: Option<&str>) -> bool {
     let token = token.unwrap_or_default();
     let attempt = async {
-        let connection = zbus::Connection::session().await?;
-        let dbus = fdo::DBusProxy::new(&connection).await?;
-        if !dbus.name_has_owner(BUS_NAME.try_into()?).await? {
+        let Some(editor) = editor().await? else {
             return Ok::<_, zbus::Error>(false);
-        }
-        let editor = KirieProxy::new(&connection).await?;
+        };
         match path {
             Some(path) => editor.open(&path.to_string_lossy(), token).await?,
             None => editor.present(token).await?,
@@ -115,12 +122,9 @@ pub async fn hand_over(path: Option<&Path>, token: Option<&str>) -> bool {
 pub async fn show(card: crate::editor::Card, token: Option<&str>) -> bool {
     let token = token.unwrap_or_default();
     let attempt = async {
-        let connection = zbus::Connection::session().await?;
-        let dbus = fdo::DBusProxy::new(&connection).await?;
-        if !dbus.name_has_owner(BUS_NAME.try_into()?).await? {
+        let Some(editor) = editor().await? else {
             return Ok::<_, zbus::Error>(false);
-        }
-        let editor = KirieProxy::new(&connection).await?;
+        };
         match card {
             crate::editor::Card::About => editor.about(token).await?,
             crate::editor::Card::Settings => editor.settings(token).await?,
@@ -136,7 +140,7 @@ pub async fn show(card: crate::editor::Card, token: Option<&str>) -> bool {
 /// Tells a running editor that hid for a capture that the capture ended without an image.
 pub async fn resume() {
     let attempt = async {
-        let connection = zbus::Connection::session().await?;
+        let connection = bus::session().await?;
         KirieProxy::new(&connection).await?.resume().await
     };
     if let Err(error) = attempt.await {

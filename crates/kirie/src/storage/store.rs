@@ -7,17 +7,22 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-/// `~/.local/state/kirie/<name>`: what Kirie remembers from one run to the next. Tests get
-/// none, so they never read or change what the user's Kirie remembers.
-pub fn state_path(name: &str) -> Option<PathBuf> {
-    if cfg!(test) {
-        return None;
+use crate::storage::paths;
+
+/// What the state file `name` holds, or `None` when there is none or it cannot be read.
+pub fn recall<T: DeserializeOwned>(name: &str) -> Option<T> {
+    paths::state(name).and_then(|path| read(&path))
+}
+
+/// Keeps `value` in the state file `name` for the next run; a failure is logged as `what` not
+/// saved.
+pub fn keep<T: Serialize>(name: &str, value: &T, what: &str) {
+    let saved = paths::state(name)
+        .ok_or_else(|| "cannot find the state folder".to_owned())
+        .and_then(|path| save(&path, value));
+    if let Err(error) = saved {
+        tracing::warn!(%error, "{what} not saved");
     }
-    let dirs = directories::BaseDirs::new()?;
-    let state = dirs
-        .state_dir()
-        .map_or_else(|| dirs.data_local_dir().to_path_buf(), Path::to_path_buf);
-    Some(state.join("kirie").join(name))
 }
 
 /// What the file at `path` holds, or `None` when there is none or it cannot be read. What a file

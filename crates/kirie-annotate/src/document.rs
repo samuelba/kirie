@@ -6,6 +6,7 @@ use std::sync::Arc;
 use kurbo::{Point, Rect, Vec2};
 use serde::{Deserialize, Serialize};
 
+use crate::primitive::Primitive;
 use crate::shape::{Kind, Paint, Rgba, Shape, ShapeId};
 use crate::style::StyleId;
 
@@ -205,16 +206,9 @@ fn lies_within(kind: &Kind, area: Rect) -> bool {
         Kind::Bubble { center, tail, .. } => inside(center) && inside(tail),
         Kind::Text { at, .. } | Kind::Counter { at, .. } => inside(at),
         Kind::Pen { points } | Kind::Highlighter { points } => points.iter().all(inside),
-        Kind::Rectangle { rect }
-        | Kind::Ellipse { rect }
-        | Kind::Blur { rect }
-        | Kind::Pixelate { rect }
-        | Kind::Redact { rect }
-        | Kind::Spotlight { rect }
-        | Kind::Sticker { rect, .. }
-        | Kind::Image { rect, .. } => {
+        boxed => boxed.rect().is_some_and(|rect| {
             inside(&Point::new(rect.x0, rect.y0)) && inside(&Point::new(rect.x1, rect.y1))
-        }
+        }),
     }
 }
 
@@ -336,16 +330,29 @@ impl Document {
 
     /// Like [`Self::canvas`], with `drafts`, marks still being drawn, taken in too.
     pub fn canvas_with(&self, drafts: &[Shape]) -> Rect {
+        if !self.frame.overflow {
+            return self.canvas_reaching(std::iter::empty());
+        }
+        let stage = crate::style::Stage::default();
+        let drafted = drafts
+            .iter()
+            .flat_map(|shape| crate::style::primitives(shape, self.style, self.unit, &stage));
+        let drawn = crate::style::render_list(self).into_iter().chain(drafted);
+        self.canvas_reaching(drawn.filter_map(|primitive| crate::style::reach(&primitive)))
+    }
+
+    /// [`Self::canvas`] when `drawn` is everything the marks draw, so a painter that has the
+    /// list at hand need not make it twice.
+    pub(crate) fn canvas_drawing(&self, drawn: &[Primitive]) -> Rect {
+        self.canvas_reaching(drawn.iter().filter_map(crate::style::reach))
+    }
+
+    /// The canvas when the marks put paint within `reaches`, which count only when the frame
+    /// lets marks overflow the picture.
+    fn canvas_reaching(&self, reaches: impl Iterator<Item = Rect>) -> Rect {
         let visible = self.visible();
         let reach = if self.frame.overflow {
-            let stage = crate::style::Stage::default();
-            let drafted = drafts
-                .iter()
-                .flat_map(|shape| crate::style::primitives(shape, self.style, self.unit, &stage));
-            crate::style::render_list(self)
-                .into_iter()
-                .chain(drafted)
-                .filter_map(|primitive| crate::style::reach(&primitive))
+            reaches
                 .fold(visible, |all, drawn| all.union(drawn))
                 .intersect(visible.inflate(
                     Frame::MAX_OVERFLOW * self.unit,
@@ -416,25 +423,14 @@ impl Document {
     pub fn apply(&self, op: Op) -> Document {
         let mut next = self.clone();
         match op {
-            Op::Add { kind, paint } => {
-                next.shapes.push(Arc::new(Shape {
-                    id: ShapeId(next.next_id),
-                    kind,
-                    paint,
-                    style: None,
-                    rotation: 0.0,
-                }));
-                next.next_id += 1;
-            }
-            Op::Insert { shapes } => {
-                for shape in shapes {
-                    next.shapes.push(Arc::new(Shape {
-                        id: ShapeId(next.next_id),
-                        ..shape
-                    }));
-                    next.next_id += 1;
-                }
-            }
+            Op::Add { kind, paint } => next.push(Shape {
+                id: ShapeId(next.next_id),
+                kind,
+                paint,
+                style: None,
+                rotation: 0.0,
+            }),
+            Op::Insert { shapes } => shapes.into_iter().for_each(|shape| next.push(shape)),
             Op::Replace { id, kind } => next.map(&[id], |shape| Shape {
                 kind: kind.clone(),
                 ..shape.clone()
@@ -462,25 +458,7 @@ impl Document {
             }
             Op::SetStyle { style, recolor } => {
                 next.style = style;
-                let painted = |shape: &Shape| {
-                    recolor
-                        .iter()
-                        .find(|(from, _)| *from == shape.paint.color)
-                        .filter(|_| shape.style.is_none())
-                        .map(|(_, to)| *to)
-                };
-                let ids: Vec<ShapeId> = next
-                    .shapes()
-                    .filter(|shape| painted(shape).is_some())
-                    .map(|shape| shape.id)
-                    .collect();
-                next.map(&ids, |shape| Shape {
-                    paint: Paint {
-                        color: painted(shape).unwrap_or(shape.paint.color),
-                        ..shape.paint
-                    },
-                    ..shape.clone()
-                });
+                next.recolor(&recolor);
             }
             Op::SetShadow(shadow) => next.shadow = shadow,
             Op::SetSpotlightBrightness(brightness) => {
@@ -494,6 +472,39 @@ impl Document {
             Op::SetFrame(frame) => next.frame = self.bounded(frame),
         }
         next
+    }
+
+    /// Puts `shape` on top of the rest, under the next free id.
+    fn push(&mut self, shape: Shape) {
+        self.shapes.push(Arc::new(Shape {
+            id: ShapeId(self.next_id),
+            ..shape
+        }));
+        self.next_id += 1;
+    }
+
+    /// Repaints the marks in the document's style that are painted the first color of a pair in
+    /// `recolor` with the second.
+    fn recolor(&mut self, recolor: &[(Rgba, Rgba)]) {
+        let painted = |shape: &Shape| {
+            recolor
+                .iter()
+                .find(|(from, _)| *from == shape.paint.color)
+                .filter(|_| shape.style.is_none())
+                .map(|(_, to)| *to)
+        };
+        let ids: Vec<ShapeId> = self
+            .shapes()
+            .filter(|shape| painted(shape).is_some())
+            .map(|shape| shape.id)
+            .collect();
+        self.map(&ids, |shape| Shape {
+            paint: Paint {
+                color: painted(shape).unwrap_or(shape.paint.color),
+                ..shape.paint
+            },
+            ..shape.clone()
+        });
     }
 
     /// Moves marks up or down among the others, for [`Op::Raise`], [`Op::Lower`] and
@@ -570,97 +581,11 @@ impl Document {
     }
 }
 
-/// Undo and redo over whole documents.
-#[derive(Debug, Clone, PartialEq)]
-pub struct History {
-    current: Document,
-    past: Vec<Document>,
-    future: Vec<Document>,
-    /// The last step was made gradually and nothing has happened since, so it can still grow.
-    gradual: bool,
-}
-
-impl History {
-    /// How many steps back undo can go.
-    const LIMIT: usize = 200;
-
-    pub fn new(document: Document) -> Self {
-        Self {
-            current: document,
-            past: Vec::new(),
-            future: Vec::new(),
-            gradual: false,
-        }
-    }
-
-    pub fn current(&self) -> &Document {
-        &self.current
-    }
-
-    pub fn can_undo(&self) -> bool {
-        !self.past.is_empty()
-    }
-
-    pub fn can_redo(&self) -> bool {
-        !self.future.is_empty()
-    }
-
-    /// Applies an edit as one undo step. Edits that change nothing leave no step; returns
-    /// whether this one did.
-    pub fn apply(&mut self, op: Op) -> bool {
-        self.gradual = false;
-        let next = self.current.apply(op);
-        if next == self.current {
-            return false;
-        }
-        self.past.push(std::mem::replace(&mut self.current, next));
-        if self.past.len() > Self::LIMIT {
-            self.past.remove(0);
-        }
-        self.future.clear();
-        true
-    }
-
-    /// Applies one move of an edit made in many, like dragging a slider, so they all undo in
-    /// one step. A move `continuing` the same drag joins the step the drag began, unless
-    /// something else happened since, such as an undo; then it begins a step of its own. A drag
-    /// back to where it began leaves no step, and its next move begins one anew.
-    pub fn apply_gradually(&mut self, op: Op, continuing: bool) {
-        if continuing && self.gradual {
-            self.current = self.current.apply(op);
-            if self.past.last() == Some(&self.current) {
-                self.past.pop();
-                self.gradual = false;
-            }
-        } else {
-            self.gradual = self.apply(op);
-        }
-    }
-
-    pub fn undo(&mut self) -> bool {
-        self.gradual = false;
-        let Some(previous) = self.past.pop() else {
-            return false;
-        };
-        self.future
-            .push(std::mem::replace(&mut self.current, previous));
-        true
-    }
-
-    pub fn redo(&mut self) -> bool {
-        self.gradual = false;
-        let Some(next) = self.future.pop() else {
-            return false;
-        };
-        self.past.push(std::mem::replace(&mut self.current, next));
-        true
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use kurbo::Point;
 
+    use crate::history::History;
     use crate::shape::PALETTE;
 
     use super::*;
@@ -1218,111 +1143,5 @@ mod tests {
             moved.shape(ShapeId(1)).unwrap().kind.bounds(),
             Rect::new(10.0, 0.0, 10.0, 20.0)
         );
-    }
-
-    #[test]
-    fn history_undoes_and_redoes() {
-        let mut history = History::new(Document::new(10, 10, 1.0));
-        assert!(!history.can_undo());
-        assert!(!history.undo());
-        history.apply(line(1.0));
-        history.apply(line(2.0));
-        assert_eq!(history.current().shapes().len(), 2);
-        assert!(history.undo());
-        assert_eq!(history.current().shapes().len(), 1);
-        assert!(history.can_redo());
-        assert!(history.redo());
-        assert_eq!(history.current().shapes().len(), 2);
-        assert!(!history.redo());
-        history.undo();
-        history.apply(line(3.0));
-        assert!(!history.can_redo());
-    }
-
-    #[test]
-    fn edits_that_change_nothing_leave_no_step() {
-        let mut history = History::new(Document::new(10, 10, 1.0));
-        history.apply(Op::Clear);
-        history.apply(Op::Remove {
-            ids: vec![ShapeId(9)],
-        });
-        assert!(!history.can_undo());
-    }
-
-    #[test]
-    fn a_drag_undoes_in_one_step() {
-        let mut history = History::new(Document::new(10, 10, 1.0));
-        history.apply(line(1.0));
-        history.apply_gradually(line(2.0), false);
-        history.apply_gradually(line(3.0), true);
-        history.apply_gradually(line(4.0), true);
-        assert_eq!(history.current().shapes().len(), 4);
-        history.undo();
-        assert_eq!(history.current().shapes().len(), 1);
-        assert!(!History::new(Document::new(1, 1, 1.0)).apply(Op::Clear));
-    }
-
-    #[test]
-    fn a_drag_back_to_where_it_began_leaves_no_step() {
-        let start = Document::SPOTLIGHT_BRIGHTNESS;
-        let dragged = |moves: &[f64]| {
-            let mut history = History::new(Document::new(10, 10, 1.0));
-            history.apply(line(1.0));
-            for (index, by) in moves.iter().enumerate() {
-                history.apply_gradually(Op::SetSpotlightBrightness(start + by), index > 0);
-            }
-            history.undo();
-            history
-        };
-        let back = dragged(&[0.2, 0.0]);
-        assert_eq!(
-            back.current().shapes().len(),
-            0,
-            "the undo takes back the line"
-        );
-        let on = dragged(&[0.2, 0.0, 0.3]);
-        assert_eq!(on.current().spotlight_brightness, start);
-        assert_eq!(
-            on.current().shapes().len(),
-            1,
-            "a drag that moves on after coming back undoes in one step"
-        );
-    }
-
-    #[test]
-    fn a_drag_never_joins_a_step_it_did_not_begin() {
-        let mut history = History::new(Document::new(10, 10, 1.0));
-        history.apply(line(1.0));
-        history.apply_gradually(line(2.0), false);
-        history.undo();
-        history.apply_gradually(line(3.0), true);
-        assert!(
-            history.undo(),
-            "the move after the undo is a step of its own"
-        );
-        assert_eq!(
-            history.current().shapes().len(),
-            1,
-            "the first line is kept"
-        );
-        history.apply_gradually(line(5.0), false);
-        history.apply(line(6.0));
-        history.apply_gradually(line(7.0), true);
-        history.undo();
-        assert_eq!(history.current().shapes().len(), 3);
-    }
-
-    #[test]
-    fn history_is_bounded() {
-        let mut history = History::new(Document::new(10, 10, 1.0));
-        for x in 0..(History::LIMIT + 10) {
-            #[allow(clippy::cast_precision_loss)]
-            history.apply(line(x as f64));
-        }
-        let mut steps = 0;
-        while history.undo() {
-            steps += 1;
-        }
-        assert_eq!(steps, History::LIMIT);
     }
 }

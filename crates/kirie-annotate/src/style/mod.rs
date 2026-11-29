@@ -203,23 +203,7 @@ pub fn primitives(shape: &Shape, style: StyleId, unit: f64, stage: &Stage) -> Ve
     let turn = shape.turn();
     drawn
         .into_iter()
-        .map(|primitive| match primitive {
-            Primitive::Fill { path, color, rule } => Primitive::Fill {
-                path: turn * path,
-                color,
-                rule,
-            },
-            Primitive::Stroke { path, color, width } => Primitive::Stroke {
-                path: turn * path,
-                color,
-                width,
-            },
-            Primitive::Cover { path, color } => Primitive::Cover {
-                path: turn * path,
-                color,
-            },
-            other => other,
-        })
+        .map(|primitive| primitive.transformed(turn))
         .collect()
 }
 
@@ -230,6 +214,7 @@ fn unturned(shape: &Shape, style: StyleId, unit: f64, stage: &Stage) -> Vec<Prim
         seed: shape.id.0,
         shadow: stage.shadow,
     };
+    let look = shape.style.unwrap_or(style).look();
     match &shape.kind {
         Kind::Blur { rect } => vec![Primitive::Effect {
             rect: rect.abs(),
@@ -274,16 +259,21 @@ fn unturned(shape: &Shape, style: StyleId, unit: f64, stage: &Stage) -> Vec<Prim
             &context,
         ),
         Kind::Redact { rect } => {
-            let style = shape.style.unwrap_or(style);
             let cover = Primitive::Cover {
                 path: rect.abs().inflate(COVER_REACH, COVER_REACH).to_path(0.1),
-                color: redact_color(style),
+                color: look.redact_color(),
             };
             std::iter::once(cover)
-                .chain(styled(&shape.kind, style, &context))
+                .chain(look.redact(rect.abs(), &context))
                 .collect()
         }
-        kind => styled(kind, shape.style.unwrap_or(style), &context),
+        Kind::Line { from, to } => look.line(*from, *to, &context),
+        Kind::Arrow { from, to } => look.arrow(*from, *to, &context),
+        Kind::Rectangle { rect } => look.rectangle(rect.abs(), &context),
+        Kind::Ellipse { rect } => look.ellipse(rect.abs(), &context),
+        Kind::Pen { points } => look.pen(points, &context),
+        Kind::Highlighter { points } => vec![marker(points, &context)],
+        Kind::Counter { at, number } => look.counter(*at, *number, &context),
     }
 }
 
@@ -326,19 +316,28 @@ fn sticker(rect: Rect, emoji: &str, color: Rgba) -> Vec<Primitive> {
 /// redaction touches, turned or not.
 const COVER_REACH: f64 = 0.75;
 
-fn styled(kind: &Kind, style: StyleId, context: &Context) -> Vec<Primitive> {
-    match style {
-        StyleId::Clean => clean::primitives(kind, context),
-        StyleId::Sketch => sketch::primitives(kind, context),
-        StyleId::Ink => ink::primitives(kind, context),
-    }
+/// How a style draws the marks every style draws its own way. Every box it gets is normalized.
+trait Look {
+    /// What redactions are filled with.
+    fn redact_color(&self) -> Rgba;
+    fn line(&self, from: Point, to: Point, context: &Context) -> Vec<Primitive>;
+    fn arrow(&self, from: Point, to: Point, context: &Context) -> Vec<Primitive>;
+    fn rectangle(&self, rect: Rect, context: &Context) -> Vec<Primitive>;
+    fn ellipse(&self, rect: Rect, context: &Context) -> Vec<Primitive>;
+    fn pen(&self, points: &[Point], context: &Context) -> Vec<Primitive>;
+    fn counter(&self, at: Point, number: u32, context: &Context) -> Vec<Primitive>;
+    fn redact(&self, rect: Rect, context: &Context) -> Vec<Primitive>;
+    /// A speech bubble's `outline`, box and tail as one.
+    fn bubble(&self, outline: BezPath, context: &Context) -> Vec<Primitive>;
 }
 
-fn redact_color(style: StyleId) -> Rgba {
-    match style {
-        StyleId::Clean => clean::REDACT,
-        StyleId::Sketch => sketch::REDACT,
-        StyleId::Ink => ink::REDACT,
+impl StyleId {
+    fn look(self) -> &'static dyn Look {
+        match self {
+            StyleId::Clean => &clean::Clean,
+            StyleId::Sketch => &sketch::Sketch,
+            StyleId::Ink => &ink::Ink,
+        }
     }
 }
 
@@ -364,6 +363,15 @@ impl Context {
 
     fn tint(&self) -> Rgba {
         self.paint.color.faded(0x40)
+    }
+
+    /// `path` filled with the tint, when the mark is filled.
+    fn tinted(&self, path: BezPath) -> Option<Primitive> {
+        self.paint.filled.then(|| Primitive::Fill {
+            path,
+            color: self.tint(),
+            rule: FillRule::NonZero,
+        })
     }
 
     fn counter_radius(&self) -> f64 {
@@ -510,27 +518,19 @@ fn thin_out(points: &[Point], min: f64) -> Vec<Point> {
     kept
 }
 
-/// A small, fast generator; seeded per mark so its wobble never changes.
+/// A generator seeded per mark, so its wobble never changes.
 #[derive(Debug, Clone)]
-struct Rng(u64);
+struct Rng(crate::rng::SplitMix64);
 
 impl Rng {
     fn new(seed: u64) -> Self {
-        Self(seed ^ 0x9e37_79b9_7f4a_7c15)
-    }
-
-    fn next(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^ (z >> 31)
+        Self(crate::rng::SplitMix64::seeded(seed))
     }
 
     /// A value in `-1.0..1.0`.
     #[allow(clippy::cast_precision_loss)]
     fn signed(&mut self) -> f64 {
-        (self.next() >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
+        (self.0.next() >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
     }
 }
 

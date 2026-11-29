@@ -65,7 +65,7 @@ fn hints() -> HashMap<&'static str, Variant<'static>> {
 /// Shows `summary` and `body`; failures are logged, never shown.
 pub async fn show(summary: &str, body: &str) {
     let sent = async {
-        let connection = zbus::Connection::session().await?;
+        let connection = kirie_capture::bus::session().await?;
         NotificationsProxy::new(&connection)
             .await?
             .notify("Kirie", 0, ICON, summary, body, &[], hints(), TIMEOUT)
@@ -84,7 +84,7 @@ pub async fn saved(path: &Path, copied: bool) {
     let summary = summary(copied);
     let body = crate::storage::save::pretty(path);
     let shown = async {
-        let connection = zbus::Connection::session().await?;
+        let connection = kirie_capture::bus::session().await?;
         let proxy = NotificationsProxy::new(&connection).await?;
         let buttons = proxy
             .get_capabilities()

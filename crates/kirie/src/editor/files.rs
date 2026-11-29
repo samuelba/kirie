@@ -308,7 +308,7 @@ pub(super) async fn load_async(path: PathBuf) -> Result<Loaded, String> {
 
 /// Opens what is dropped on the editor's windows, from when window `id` is open.
 pub(super) fn take_drops(id: window::Id) -> Task<Message> {
-    window::run(id, crate::desktop::drops::display).then(|display| {
+    window::run(id, crate::desktop::wayland::display).then(|display| {
         display.map_or_else(Task::none, |display| {
             Task::run(crate::desktop::drops::drops(display), |value| {
                 Message::File(Event::Dropped(value))

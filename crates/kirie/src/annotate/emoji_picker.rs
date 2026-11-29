@@ -5,6 +5,7 @@ use iced::widget::{Row, button, column, container, row, scrollable, svg, text, t
 use iced::{Background, Border, Element, Length};
 use kirie_annotate::emoji::{self, Emoji, Group, SKIN_TONES, SkinTone};
 use kirie_ui::icon::Icon;
+use kirie_ui::widget::ghost;
 use kirie_ui::{Palette, radius, space};
 
 const FILE: &str = "emojis.ron";
@@ -109,11 +110,8 @@ impl EmojiPicker {
 
     /// The picker with the emoji used last time.
     pub fn load() -> Self {
-        let recent: Vec<String> = crate::storage::store::state_path(FILE)
-            .and_then(|path| crate::storage::store::read(&path))
-            .unwrap_or_default();
-        let tone = crate::storage::store::state_path(TONE_FILE)
-            .and_then(|path| crate::storage::store::read(&path))
+        let recent: Vec<String> = crate::storage::store::recall(FILE).unwrap_or_default();
+        let tone = crate::storage::store::recall(TONE_FILE)
             .filter(|tone| SKIN_TONES.contains(tone))
             .unwrap_or(SkinTone::Default);
         let mut recent: Vec<String> = recent
@@ -177,7 +175,7 @@ impl EmojiPicker {
             Event::Tone(tone) => {
                 self.tone = tone;
                 self.toning = false;
-                keep(TONE_FILE, &tone, "skin tone");
+                crate::storage::store::keep(TONE_FILE, &tone, "skin tone");
                 None
             }
         }
@@ -186,7 +184,7 @@ impl EmojiPicker {
     /// Puts `emoji` first among the ones used last, and keeps them.
     pub fn remember(&mut self, emoji: &str) {
         self.push(emoji);
-        keep(FILE, &self.recent, "recent emoji");
+        crate::storage::store::keep(FILE, &self.recent, "recent emoji");
     }
 
     fn push(&mut self, emoji: &str) {
@@ -332,16 +330,6 @@ fn tone_sample(tone: SkinTone) -> &'static str {
     emoji::untoned(TONE_SAMPLE).map_or(TONE_SAMPLE, |hand| emoji::toned(hand, tone).as_str())
 }
 
-/// Keeps `value` in the state file `name` for the next session.
-fn keep<T: serde::Serialize>(name: &str, value: &T, what: &str) {
-    let saved = crate::storage::store::state_path(name)
-        .ok_or_else(|| "cannot find the state folder".to_owned())
-        .and_then(|path| crate::storage::store::save(&path, value));
-    if let Err(error) = saved {
-        tracing::warn!(%error, "{what} not saved");
-    }
-}
-
 /// Drops the repeats of `list`, keeping each first one where it is.
 fn dedup_in_order(list: &mut Vec<String>) {
     let mut seen = std::collections::HashSet::new();
@@ -371,15 +359,7 @@ fn tab_button<'a>(tab: Tab, active: bool, palette: Palette) -> Element<'a, Event
         .height(TAB)
         .padding(0)
         .on_press(Event::Tab(tab))
-        .style(move |_, status| button::Style {
-            background: matches!(status, button::Status::Hovered | button::Status::Pressed)
-                .then_some(Background::Color(palette.surface[1])),
-            border: Border {
-                radius: radius::CONTROL.into(),
-                ..Border::default()
-            },
-            ..button::Style::default()
-        })
+        .style(ghost(palette, None))
         .into()
 }
 
@@ -396,22 +376,16 @@ fn cell(
         .height(size)
         .padding(0)
         .on_press(on_press)
-        .style(move |_, status| {
-            let background = match (chosen, status) {
-                (true, _) => Some(palette.accent.scale_alpha(0.2)),
-                (false, button::Status::Hovered) => Some(palette.surface[1]),
-                (false, button::Status::Pressed) => Some(palette.surface[2]),
-                _ => None,
-            };
+        .style(move |theme, status| {
+            let style =
+                ghost(palette, chosen.then(|| palette.accent.scale_alpha(0.2)))(theme, status);
             button::Style {
-                background: background.map(Background::Color),
-                text_color: palette.text,
                 border: Border {
                     color: palette.accent,
                     width: if chosen { 1.5 } else { 0.0 },
-                    radius: radius::CONTROL.into(),
+                    ..style.border
                 },
-                ..button::Style::default()
+                ..style
             }
         })
         .into()

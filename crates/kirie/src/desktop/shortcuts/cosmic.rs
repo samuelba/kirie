@@ -190,18 +190,13 @@ fn read(path: &Path) -> Result<Option<String>, String> {
 }
 
 fn backup(original: &str) -> Result<(), String> {
-    let dirs = directories::ProjectDirs::from("dev", "samuelba", "kirie")
-        .ok_or("no home directory for the backup")?;
-    let dir = dirs.state_dir().unwrap_or_else(|| dirs.data_local_dir());
-    let path = dir.join(BACKUP);
-    std::fs::create_dir_all(dir)
-        .and_then(|()| std::fs::write(&path, original))
-        .map_err(|error| {
-            format!(
-                "cannot back up COSMIC's shortcuts to {}: {error}",
-                path.display()
-            )
-        })
+    let path = crate::storage::paths::state(BACKUP).ok_or("no home directory for the backup")?;
+    crate::storage::store::write(&path, original).map_err(|error| {
+        format!(
+            "cannot back up COSMIC's shortcuts to {}: {error}",
+            path.display()
+        )
+    })
 }
 
 /// Writes `text` next to the file and moves it into place, unless the file no longer holds

@@ -5,8 +5,8 @@ use iced::{Alignment, Background, Border, Element, Length, Padding};
 use kirie_annotate::{StyleId, Tool};
 use kirie_ui::icon::Icon;
 use kirie_ui::widget::{
-    divider, floating, hint, icon_button, primary_button, secondary_button, small_icon_button,
-    small_pick_list,
+    divider, floating, ghost, hint, icon_button, primary_button, secondary_button,
+    small_icon_button, small_pick_list,
 };
 use kirie_ui::{Palette, Scheme, space};
 
@@ -195,19 +195,7 @@ impl Editor {
         )
         .padding([space::XS, space::S])
         .on_press(Message::Outside(OutsideEvent::About(true)))
-        .style(move |_, status| button::Style {
-            background: match status {
-                button::Status::Hovered => Some(Background::Color(palette.surface[1])),
-                button::Status::Pressed => Some(Background::Color(palette.surface[2])),
-                _ => None,
-            },
-            text_color: palette.text,
-            border: Border {
-                radius: kirie_ui::radius::CONTROL.into(),
-                ..Border::default()
-            },
-            ..button::Style::default()
-        });
+        .style(ghost(palette, None));
         hint(brand.into(), "About Kirie", palette)
     }
 

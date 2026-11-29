@@ -20,9 +20,8 @@ pub const SKIN_TONES: [SkinTone; 6] = [
 pub fn available() -> &'static [&'static Emoji] {
     static AVAILABLE: OnceLock<Vec<&'static Emoji>> = OnceLock::new();
     AVAILABLE.get_or_init(|| {
-        let mut typesetter = crate::text::Typesetter::new();
         emojis::iter()
-            .filter(|emoji| typesetter.is_one_emoji(emoji.as_str()))
+            .filter(|emoji| crate::text::is_one_emoji(emoji.as_str()))
             .collect()
     })
 }
@@ -31,14 +30,13 @@ pub fn available() -> &'static [&'static Emoji] {
 fn toned_available() -> &'static HashSet<&'static str> {
     static TONED: OnceLock<HashSet<&'static str>> = OnceLock::new();
     TONED.get_or_init(|| {
-        let mut typesetter = crate::text::Typesetter::new();
         available()
             .iter()
             .filter_map(|emoji| emoji.skin_tones())
             .flatten()
             .filter(|toned| toned.skin_tone() != Some(SkinTone::Default))
             .map(Emoji::as_str)
-            .filter(|toned| typesetter.is_one_emoji(toned))
+            .filter(|toned| crate::text::is_one_emoji(toned))
             .collect()
     })
 }

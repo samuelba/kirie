@@ -42,7 +42,7 @@ impl Settings {
     /// The settings saved last, or the usual ones; a name pattern that no longer works falls
     /// back to the usual one.
     pub fn load() -> Self {
-        let loaded: Self = config_path()
+        let loaded: Self = crate::storage::paths::config(FILE)
             .and_then(|path| crate::storage::store::read(&path))
             .unwrap_or_default();
         if name(&loaded.name, &jiff::Zoned::now()).is_ok() {
@@ -57,7 +57,7 @@ impl Settings {
 
     /// Keeps the settings; tests keep nothing.
     pub fn save(&self) -> Result<(), String> {
-        match config_path() {
+        match crate::storage::paths::config(FILE) {
             Some(path) => crate::storage::store::save(&path, self),
             None if cfg!(test) => Ok(()),
             None => Err("cannot find the config folder".to_owned()),
@@ -76,15 +76,6 @@ impl Settings {
         name(&self.name, now)
             .unwrap_or_else(|_| name(DEFAULT_NAME, now).unwrap_or_else(|_| "Kirie".to_owned()))
     }
-}
-
-/// `~/.config/kirie/settings.ron`. Tests get none, so they never read or change the user's.
-fn config_path() -> Option<PathBuf> {
-    if cfg!(test) {
-        return None;
-    }
-    let dirs = directories::BaseDirs::new()?;
-    Some(dirs.config_dir().join("kirie").join(FILE))
 }
 
 /// The file name `pattern` makes for a screenshot taken `now`, or why it makes none.

@@ -35,19 +35,13 @@ impl Default for Drawing {
 impl Drawing {
     /// The options last saved, or the usual ones.
     pub fn load() -> Self {
-        crate::storage::store::state_path(FILE)
-            .and_then(|path| crate::storage::store::read::<Self>(&path))
+        crate::storage::store::recall::<Self>(FILE)
             .map(Self::checked)
             .unwrap_or_default()
     }
 
     pub fn save(&self) {
-        let saved = crate::storage::store::state_path(FILE)
-            .ok_or_else(|| "cannot find the state folder".to_owned())
-            .and_then(|path| crate::storage::store::save(&path, self));
-        if let Err(error) = saved {
-            tracing::warn!(%error, "drawing options not saved");
-        }
+        crate::storage::store::keep(FILE, self, "drawing options");
     }
 
     /// Values a hand-edited file may put out of range, brought back in.

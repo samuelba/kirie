@@ -2,12 +2,10 @@
 
 use kurbo::{BezPath, Point, Rect, RoundedRect, Shape as _, Vec2};
 
-use super::{Context, Rng, arrow_wings, ellipse_points, text_on, thin_out};
+use super::{Context, Look, Rng, arrow_wings, ellipse_points, text_on, thin_out};
+use crate::geometry::corners;
 use crate::primitive::{Align, FillRule, Font, Primitive};
-use crate::shape::{Kind, Rgba};
-
-/// What redactions are filled with.
-pub(super) const REDACT: Rgba = Rgba::rgb(0x1f, 0x1d, 0x1a);
+use crate::shape::Rgba;
 
 /// How the brush presses along a stroke: light at the start, full in the middle, lifting off.
 #[derive(Debug, Clone, Copy)]
@@ -27,106 +25,108 @@ const EDGE: Taper = Taper {
     end: 0.12,
 };
 
-pub(super) fn primitives(kind: &Kind, context: &Context) -> Vec<Primitive> {
-    let mut rng = Rng::new(context.seed);
-    let width = context.width() * 1.6;
-    let color = context.color();
-    let ink = |path: BezPath| Primitive::Fill {
-        path,
-        color,
-        rule: FillRule::NonZero,
-    };
-    match kind {
-        Kind::Line { from, to } => vec![ink(brush(&[*from, *to], width, STROKE))],
-        Kind::Arrow { from, to } => {
-            let mut drawn = vec![ink(brush(&[*from, *to], width, STROKE))];
-            let head = (width * 3.0).max(14.0 * context.unit);
-            if let Some((left, right)) = arrow_wings(*from, *to, head, 0.5) {
-                let flick = Taper {
-                    start: 0.05,
-                    end: 0.7,
-                };
-                drawn.push(ink(brush(&[*to, left], width * 0.9, flick)));
-                drawn.push(ink(brush(&[*to, right], width * 0.9, flick)));
-            }
-            drawn
+/// Brush strokes that swell and taper like sumi on paper.
+pub(super) struct Ink;
+
+impl Look for Ink {
+    fn redact_color(&self) -> Rgba {
+        Rgba::rgb(0x1f, 0x1d, 0x1a)
+    }
+
+    fn line(&self, from: Point, to: Point, context: &Context) -> Vec<Primitive> {
+        vec![ink(brush(&[from, to], width(context), STROKE), context)]
+    }
+
+    fn arrow(&self, from: Point, to: Point, context: &Context) -> Vec<Primitive> {
+        let width = width(context);
+        let mut drawn = vec![ink(brush(&[from, to], width, STROKE), context)];
+        let head = (width * 3.0).max(14.0 * context.unit);
+        if let Some((left, right)) = arrow_wings(from, to, head, 0.5) {
+            let flick = Taper {
+                start: 0.05,
+                end: 0.7,
+            };
+            drawn.push(ink(brush(&[to, left], width * 0.9, flick), context));
+            drawn.push(ink(brush(&[to, right], width * 0.9, flick), context));
         }
-        Kind::Rectangle { rect } => {
-            let rect = rect.abs();
-            let mut drawn: Vec<Primitive> =
-                tint(context, RoundedRect::from_rect(rect, 0.0).to_path(0.1))
-                    .into_iter()
-                    .collect();
-            let corners = [
-                Point::new(rect.x0, rect.y0),
-                Point::new(rect.x1, rect.y0),
-                Point::new(rect.x1, rect.y1),
-                Point::new(rect.x0, rect.y1),
-            ];
-            for index in 0..4 {
-                let (a, b) = (corners[index], corners[(index + 1) % 4]);
-                let along = (b - a).normalize();
-                let overshoot = along * width * (0.6 + 0.4 * rng.signed().abs());
-                drawn.push(ink(brush(
-                    &[a - overshoot * 0.3, b + overshoot],
-                    width * 0.85,
-                    EDGE,
-                )));
-            }
-            drawn
+        drawn
+    }
+
+    fn rectangle(&self, rect: Rect, context: &Context) -> Vec<Primitive> {
+        let mut rng = Rng::new(context.seed);
+        let width = width(context);
+        let mut drawn: Vec<Primitive> = context
+            .tinted(RoundedRect::from_rect(rect, 0.0).to_path(0.1))
+            .into_iter()
+            .collect();
+        let corners = corners(rect);
+        for index in 0..4 {
+            let (a, b) = (corners[index], corners[(index + 1) % 4]);
+            let along = (b - a).normalize();
+            let overshoot = along * width * (0.6 + 0.4 * rng.signed().abs());
+            drawn.push(ink(
+                brush(&[a - overshoot * 0.3, b + overshoot], width * 0.85, EDGE),
+                context,
+            ));
         }
-        Kind::Ellipse { rect } => {
-            let rect = rect.abs();
-            let mut drawn: Vec<Primitive> =
-                tint(context, kurbo::Ellipse::from_rect(rect).to_path(0.1))
-                    .into_iter()
-                    .collect();
-            drawn.push(ink(enso(&mut rng, rect, width)));
-            drawn
-        }
-        Kind::Pen { points } => vec![ink(brush(points, width, STROKE))],
-        Kind::Highlighter { points } => vec![super::marker(points, context)],
-        Kind::Counter { at, number } => {
-            let radius = context.counter_radius();
-            vec![
-                Primitive::Fill {
-                    path: kurbo::Circle::new(*at, radius).to_path(0.1),
-                    color,
-                    rule: FillRule::NonZero,
-                },
-                Primitive::Text {
-                    at: *at,
-                    text: number.to_string(),
-                    size: radius * 1.6,
-                    color: text_on(color),
-                    font: Font::Hand,
-                    align: Align::Left,
-                    halo: None,
-                    centered: true,
-                },
-            ]
-        }
-        Kind::Redact { rect } => vec![Primitive::Fill {
-            path: RoundedRect::from_rect(rect.abs(), 1.0 * context.unit).to_path(0.1),
-            color: REDACT,
+        drawn
+    }
+
+    fn ellipse(&self, rect: Rect, context: &Context) -> Vec<Primitive> {
+        let mut rng = Rng::new(context.seed);
+        context
+            .tinted(kurbo::Ellipse::from_rect(rect).to_path(0.1))
+            .into_iter()
+            .chain([ink(enso(&mut rng, rect, width(context)), context)])
+            .collect()
+    }
+
+    fn pen(&self, points: &[Point], context: &Context) -> Vec<Primitive> {
+        vec![ink(brush(points, width(context), STROKE), context)]
+    }
+
+    fn counter(&self, at: Point, number: u32, context: &Context) -> Vec<Primitive> {
+        let radius = context.counter_radius();
+        vec![
+            ink(kurbo::Circle::new(at, radius).to_path(0.1), context),
+            Primitive::Text {
+                at,
+                text: number.to_string(),
+                size: radius * 1.6,
+                color: text_on(context.color()),
+                font: Font::Hand,
+                align: Align::Left,
+                halo: None,
+                centered: true,
+            },
+        ]
+    }
+
+    fn redact(&self, rect: Rect, context: &Context) -> Vec<Primitive> {
+        vec![Primitive::Fill {
+            path: RoundedRect::from_rect(rect, 1.0 * context.unit).to_path(0.1),
+            color: self.redact_color(),
             rule: FillRule::NonZero,
-        }],
-        Kind::Text { .. }
-        | Kind::Bubble { .. }
-        | Kind::Blur { .. }
-        | Kind::Pixelate { .. }
-        | Kind::Spotlight { .. }
-        | Kind::Sticker { .. }
-        | Kind::Image { .. } => Vec::new(),
+        }]
+    }
+
+    /// The outline filled flat with ink.
+    fn bubble(&self, outline: BezPath, context: &Context) -> Vec<Primitive> {
+        vec![ink(outline, context)]
     }
 }
 
-fn tint(context: &Context, path: BezPath) -> Option<Primitive> {
-    context.paint.filled.then(|| Primitive::Fill {
+/// How wide this mark's brush is.
+fn width(context: &Context) -> f64 {
+    context.width() * 1.6
+}
+
+fn ink(path: BezPath, context: &Context) -> Primitive {
+    Primitive::Fill {
         path,
-        color: context.tint(),
+        color: context.color(),
         rule: FillRule::NonZero,
-    })
+    }
 }
 
 /// An open circle in one sweep of the brush, leaving a gap where it lifts.
@@ -220,15 +220,6 @@ fn resample(points: &[Point], step: f64) -> Vec<Point> {
         out.push(*last);
     }
     out
-}
-
-/// A speech bubble: its outline filled flat with ink.
-pub(super) fn bubble(outline: BezPath, context: &Context) -> Vec<Primitive> {
-    vec![Primitive::Fill {
-        path: outline,
-        color: context.color(),
-        rule: FillRule::NonZero,
-    }]
 }
 
 #[cfg(test)]

@@ -5,17 +5,21 @@ pub mod document;
 pub mod edit;
 pub mod effects;
 pub mod emoji;
+mod geometry;
+pub mod history;
 pub mod marks;
 pub mod pixels;
 pub mod primitive;
 pub mod project;
 pub mod render;
+mod rng;
 pub mod shape;
 pub mod style;
 pub mod text;
 pub mod tools;
 
-pub use document::{Document, Frame, History, Op};
+pub use document::{Document, Frame, Op};
+pub use history::History;
 pub use pixels::Pixels;
 pub use primitive::{Align, Effect, FillRule, Font, Primitive};
 pub use shape::{

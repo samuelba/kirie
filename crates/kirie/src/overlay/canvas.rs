@@ -220,23 +220,10 @@ impl Surface<'_> {
     /// The frozen pixels around the pointer at `at`, magnified, with its place and color.
     fn draw_loupe(&self, frame: &mut Frame, at: Point, size: Size) {
         let desktop = self.to_desktop(at);
-        let Some(capture) = self
-            .overlay
-            .captures
-            .iter()
-            .find(|capture| super::area(capture.output.logical).contains(desktop))
-        else {
+        let Some((capture, x, y)) = super::pixel_at(&self.overlay.captures, desktop) else {
             return;
         };
-        let logical = capture.output.logical;
-        let scale = capture.scale();
-        #[allow(clippy::cast_possible_truncation)]
-        let pixel = |at: f32, from: i32| ((f64::from(at) - f64::from(from)) * scale).floor() as i64;
-        let lens = Lens::sample(
-            &capture.image,
-            pixel(desktop.x, logical.x),
-            pixel(desktop.y, logical.y),
-        );
+        let lens = Lens::sample(&capture.image, x, y);
         #[allow(clippy::cast_possible_truncation)]
         let mut label = format!("{}, {}", desktop.x.floor() as i64, desktop.y.floor() as i64);
         if let Some(color) = lens.center() {

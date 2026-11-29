@@ -3,7 +3,7 @@
 
 use kurbo::{BezPath, Point, Rect, RoundedRect, Shape as _, Vec2};
 
-use super::{Context, StyleId, clean, ink, sketch, text_font, text_on, text_size};
+use super::{Context, StyleId, text_font, text_on, text_size};
 use crate::primitive::{Font, Primitive};
 use crate::shape::Shape;
 
@@ -72,11 +72,7 @@ pub(super) fn primitives(
 ) -> Vec<Primitive> {
     let layout = layout(shape, center, text, style, context.unit);
     let outline = outline(layout.body, tail, layout.size * 0.5);
-    let mut drawn = match style {
-        StyleId::Clean => clean::bubble(outline, context),
-        StyleId::Sketch => sketch::bubble(&outline, context),
-        StyleId::Ink => ink::bubble(outline, context),
-    };
+    let mut drawn = style.look().bubble(outline, context);
     drawn.push(Primitive::Text {
         at: layout.words,
         text: text.to_owned(),
