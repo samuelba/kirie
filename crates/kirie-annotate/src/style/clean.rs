@@ -1,14 +1,70 @@
 //! Clean: crisp vectors with round ends and, unless turned off, a soft shadow that lifts them
 //! off the screenshot.
 
-use kurbo::{BezPath, Point, RoundedRect, Shape as _, Vec2};
+use kurbo::{BezPath, Point, Rect, RoundedRect, Shape as _, Vec2};
 
-use super::{Context, arrow_wings, smooth, text_on};
+use super::{Context, Look, arrow_wings, smooth, text_on};
 use crate::primitive::{Align, FillRule, Font, Primitive};
-use crate::shape::{Kind, Rgba};
+use crate::shape::Rgba;
 
-/// What redactions are filled with.
-pub(super) const REDACT: Rgba = Rgba::rgb(0x16, 0x18, 0x1d);
+/// Crisp vectors with round ends and, unless turned off, a soft shadow.
+pub(super) struct Clean;
+
+impl Look for Clean {
+    fn redact_color(&self) -> Rgba {
+        Rgba::rgb(0x16, 0x18, 0x1d)
+    }
+
+    fn line(&self, from: Point, to: Point, context: &Context) -> Vec<Primitive> {
+        stroke(line(from, to), context)
+    }
+
+    fn arrow(&self, from: Point, to: Point, context: &Context) -> Vec<Primitive> {
+        arrow(from, to, context)
+    }
+
+    fn rectangle(&self, rect: Rect, context: &Context) -> Vec<Primitive> {
+        let radius = 2.0 * context.unit + context.width() / 2.0;
+        outlined(RoundedRect::from_rect(rect, radius).to_path(0.1), context)
+    }
+
+    fn ellipse(&self, rect: Rect, context: &Context) -> Vec<Primitive> {
+        outlined(kurbo::Ellipse::from_rect(rect).to_path(0.1), context)
+    }
+
+    fn pen(&self, points: &[Point], context: &Context) -> Vec<Primitive> {
+        stroke(smooth(points), context)
+    }
+
+    fn counter(&self, at: Point, number: u32, context: &Context) -> Vec<Primitive> {
+        counter(at, number, context)
+    }
+
+    fn redact(&self, rect: Rect, context: &Context) -> Vec<Primitive> {
+        vec![Primitive::Fill {
+            path: RoundedRect::from_rect(rect, 2.0 * context.unit).to_path(0.1),
+            color: self.redact_color(),
+            rule: FillRule::NonZero,
+        }]
+    }
+
+    /// The filled outline over its shadow.
+    fn bubble(&self, outline: BezPath, context: &Context) -> Vec<Primitive> {
+        let shadow = context.shadow.then(|| Primitive::Fill {
+            path: translated(&outline, Vec2::new(0.0, 1.5 * context.unit)),
+            color: SHADOW,
+            rule: FillRule::NonZero,
+        });
+        shadow
+            .into_iter()
+            .chain([Primitive::Fill {
+                path: outline,
+                color: context.color(),
+                rule: FillRule::NonZero,
+            }])
+            .collect()
+    }
+}
 
 const SHADOW: Rgba = Rgba {
     r: 0,
@@ -17,58 +73,30 @@ const SHADOW: Rgba = Rgba {
     a: 0x40,
 };
 
-pub(super) fn primitives(kind: &Kind, context: &Context) -> Vec<Primitive> {
+/// `path` stroked in the mark's color over its shadow.
+fn stroke(path: BezPath, context: &Context) -> Vec<Primitive> {
     let width = context.width();
-    let shadow_offset = Vec2::new(0.0, 1.5 * context.unit);
-    let stroke = |path: BezPath| {
-        let shadow = context.shadow.then(|| Primitive::Stroke {
-            path: translated(&path, shadow_offset),
-            color: SHADOW,
-            width: width + context.unit,
-        });
-        shadow
-            .into_iter()
-            .chain([Primitive::Stroke {
-                path,
-                color: context.color(),
-                width,
-            }])
-            .collect::<Vec<_>>()
-    };
-    match kind {
-        Kind::Line { from, to } => stroke(line(*from, *to)),
-        Kind::Arrow { from, to } => arrow(*from, *to, context),
-        Kind::Rectangle { rect } => {
-            let path =
-                RoundedRect::from_rect(rect.abs(), 2.0 * context.unit + width / 2.0).to_path(0.1);
-            filled(&path, context)
-                .into_iter()
-                .chain(stroke(path))
-                .collect()
-        }
-        Kind::Ellipse { rect } => {
-            let path = kurbo::Ellipse::from_rect(rect.abs()).to_path(0.1);
-            filled(&path, context)
-                .into_iter()
-                .chain(stroke(path))
-                .collect()
-        }
-        Kind::Pen { points } => stroke(smooth(points)),
-        Kind::Highlighter { points } => vec![super::marker(points, context)],
-        Kind::Counter { at, number } => counter(*at, *number, context),
-        Kind::Redact { rect } => vec![Primitive::Fill {
-            path: RoundedRect::from_rect(rect.abs(), 2.0 * context.unit).to_path(0.1),
-            color: REDACT,
-            rule: FillRule::NonZero,
-        }],
-        Kind::Text { .. }
-        | Kind::Bubble { .. }
-        | Kind::Blur { .. }
-        | Kind::Pixelate { .. }
-        | Kind::Spotlight { .. }
-        | Kind::Sticker { .. }
-        | Kind::Image { .. } => Vec::new(),
-    }
+    let shadow = context.shadow.then(|| Primitive::Stroke {
+        path: translated(&path, Vec2::new(0.0, 1.5 * context.unit)),
+        color: SHADOW,
+        width: width + context.unit,
+    });
+    shadow
+        .into_iter()
+        .chain([Primitive::Stroke {
+            path,
+            color: context.color(),
+            width,
+        }])
+        .collect()
+}
+
+/// A closed `path`, tinted inside when the mark is filled, then stroked.
+fn outlined(path: BezPath, context: &Context) -> Vec<Primitive> {
+    filled(&path, context)
+        .into_iter()
+        .chain(stroke(path, context))
+        .collect()
 }
 
 fn line(from: Point, to: Point) -> BezPath {
@@ -182,23 +210,6 @@ fn counter(at: Point, number: u32, context: &Context) -> Vec<Primitive> {
         .collect()
 }
 
-/// A speech bubble: the filled outline over its shadow.
-pub(super) fn bubble(outline: BezPath, context: &Context) -> Vec<Primitive> {
-    let shadow = context.shadow.then(|| Primitive::Fill {
-        path: translated(&outline, Vec2::new(0.0, 1.5 * context.unit)),
-        color: SHADOW,
-        rule: FillRule::NonZero,
-    });
-    shadow
-        .into_iter()
-        .chain([Primitive::Fill {
-            path: outline,
-            color: context.color(),
-            rule: FillRule::NonZero,
-        }])
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -246,13 +257,7 @@ mod tests {
 
     #[test]
     fn marks_carry_a_shadow_below() {
-        let drawn = primitives(
-            &Kind::Line {
-                from: Point::ORIGIN,
-                to: Point::new(10.0, 0.0),
-            },
-            &context(),
-        );
+        let drawn = Clean.line(Point::ORIGIN, Point::new(10.0, 0.0), &context());
         let Primitive::Stroke { color, path, .. } = &drawn[0] else {
             panic!("the shadow comes first");
         };
@@ -266,24 +271,15 @@ mod tests {
             shadow: false,
             ..context()
         };
-        let kinds = [
-            Kind::Line {
-                from: Point::ORIGIN,
-                to: Point::new(10.0, 0.0),
-            },
-            Kind::Arrow {
-                from: Point::ORIGIN,
-                to: Point::new(40.0, 0.0),
-            },
-            Kind::Counter {
-                at: Point::new(20.0, 20.0),
-                number: 1,
-            },
+        let draws: [fn(&Context) -> Vec<Primitive>; 3] = [
+            |context| Clean.line(Point::ORIGIN, Point::new(10.0, 0.0), context),
+            |context| Clean.arrow(Point::ORIGIN, Point::new(40.0, 0.0), context),
+            |context| Clean.counter(Point::new(20.0, 20.0), 1, context),
         ];
-        for kind in kinds {
-            let shaded = primitives(&kind, &context());
-            let plain = primitives(&kind, &flat);
-            assert!(plain.len() < shaded.len(), "{kind:?}");
+        for (index, draw) in draws.iter().enumerate() {
+            let shaded = draw(&context());
+            let plain = draw(&flat);
+            assert!(plain.len() < shaded.len(), "mark {index}");
             assert!(plain.iter().all(|primitive| !matches!(
                 primitive,
                 Primitive::Fill { color, .. } | Primitive::Stroke { color, .. } if *color == SHADOW
