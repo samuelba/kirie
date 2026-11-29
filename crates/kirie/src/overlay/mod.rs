@@ -812,7 +812,7 @@ const HANDOVER: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The data device of window `id`, through which it can offer the clipboard itself.
 fn clipboard_device(id: window::Id) -> Task<Message> {
-    window::run(id, crate::desktop::drops::display).then(|display| {
+    window::run(id, crate::desktop::wayland::display).then(|display| {
         display.map_or_else(Task::none, |display| {
             Task::run(crate::desktop::drops::drops(display), Message::Dropped)
         })

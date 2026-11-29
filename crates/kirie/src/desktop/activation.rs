@@ -5,12 +5,14 @@
 //! another Kirie passes it on over D-Bus. iced has no way to use one, so Kirie joins the
 //! window's own Wayland connection and asks the compositor itself, as it does for drops.
 
-use iced::window::raw_window_handle::{RawDisplayHandle, RawWindowHandle};
+use std::sync::{Mutex, PoisonError};
+
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_registry::WlRegistry;
-use wayland_client::protocol::wl_surface::WlSurface;
-use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, delegate_noop};
+use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, delegate_noop};
 use wayland_protocols::xdg::activation::v1::client::xdg_activation_v1::XdgActivationV1;
+
+use super::wayland;
 
 /// The variable a launcher puts the token in.
 pub const ENV: &str = "XDG_ACTIVATION_TOKEN";
@@ -48,49 +50,47 @@ impl Dispatch<WlRegistry, GlobalListContents> for State {
 
 delegate_noop!(State: ignore XdgActivationV1);
 
-fn request(window: &dyn iced::window::Window, token: &str) -> Result<(), String> {
-    let RawDisplayHandle::Wayland(display) = window
-        .display_handle()
-        .map_err(|error| error.to_string())?
-        .as_raw()
-    else {
-        return Err("not on Wayland".to_owned());
-    };
-    let RawWindowHandle::Wayland(surface) = window
-        .window_handle()
-        .map_err(|error| error.to_string())?
-        .as_raw()
-    else {
-        return Err("not on Wayland".to_owned());
-    };
-    let (connection, surface) = join(display.display.as_ptr(), surface.surface.as_ptr())?;
-    let (globals, queue) =
-        registry_queue_init::<State>(&connection).map_err(|error| error.to_string())?;
-    let activation: XdgActivationV1 = globals
-        .bind(&queue.handle(), 1..=1, ())
-        .map_err(|error| error.to_string())?;
-    activation.activate(token.to_owned(), &surface);
-    activation.destroy();
-    connection.flush().map_err(|error| error.to_string())
+/// The compositor's activation protocol, bound on a joined display.
+struct Joined {
+    display: usize,
+    connection: Connection,
+    activation: XdgActivationV1,
+    _queue: EventQueue<State>,
 }
 
-#[expect(
-    unsafe_code,
-    reason = "the window's display and surface are reached only through the window, which holds them"
-)]
-fn join(
-    display: *mut std::ffi::c_void,
-    surface: *mut std::ffi::c_void,
-) -> Result<(Connection, WlSurface), String> {
-    use wayland_client::backend::{Backend, ObjectId};
+impl Joined {
+    fn new(display: usize) -> Result<Self, String> {
+        let connection = wayland::join(display);
+        let (globals, queue) =
+            registry_queue_init::<State>(&connection).map_err(|error| error.to_string())?;
+        let activation = globals
+            .bind(&queue.handle(), 1..=1, ())
+            .map_err(|error| error.to_string())?;
+        Ok(Self {
+            display,
+            connection,
+            activation,
+            _queue: queue,
+        })
+    }
+}
 
-    // SAFETY: `display` is the wl_display of a window that is open while this runs; wayland-client
-    // keeps a queue of its own on it.
-    let connection =
-        Connection::from_backend(unsafe { Backend::from_foreign_display(display.cast()) });
-    // SAFETY: `surface` is that window's wl_surface, a proxy on the same display.
-    let id = unsafe { ObjectId::from_ptr(WlSurface::interface(), surface.cast()) }
+/// Joined once, on the first window brought to the front, and kept for the next.
+static JOINED: Mutex<Option<Joined>> = Mutex::new(None);
+
+fn request(window: &dyn iced::window::Window, token: &str) -> Result<(), String> {
+    let display = wayland::display(window).ok_or("not on Wayland")?;
+    let mut kept = JOINED.lock().unwrap_or_else(PoisonError::into_inner);
+    let joined = match kept.take() {
+        Some(joined) if joined.display == display => joined,
+        _ => Joined::new(display)?,
+    };
+    let surface = wayland::surface(window, &joined.connection)?;
+    joined.activation.activate(token.to_owned(), &surface);
+    joined
+        .connection
+        .flush()
         .map_err(|error| error.to_string())?;
-    let surface = WlSurface::from_id(&connection, id).map_err(|error| error.to_string())?;
-    Ok((connection, surface))
+    *kept = Some(joined);
+    Ok(())
 }

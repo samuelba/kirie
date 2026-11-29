@@ -11,3 +11,4 @@ pub mod launch;
 pub mod notify;
 pub mod shortcuts;
 pub mod tray;
+pub mod wayland;
