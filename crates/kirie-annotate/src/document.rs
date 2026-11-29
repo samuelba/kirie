@@ -6,6 +6,7 @@ use std::sync::Arc;
 use kurbo::{Point, Rect, Vec2};
 use serde::{Deserialize, Serialize};
 
+use crate::primitive::Primitive;
 use crate::shape::{Kind, Paint, Rgba, Shape, ShapeId};
 use crate::style::StyleId;
 
@@ -329,16 +330,29 @@ impl Document {
 
     /// Like [`Self::canvas`], with `drafts`, marks still being drawn, taken in too.
     pub fn canvas_with(&self, drafts: &[Shape]) -> Rect {
+        if !self.frame.overflow {
+            return self.canvas_reaching(std::iter::empty());
+        }
+        let stage = crate::style::Stage::default();
+        let drafted = drafts
+            .iter()
+            .flat_map(|shape| crate::style::primitives(shape, self.style, self.unit, &stage));
+        let drawn = crate::style::render_list(self).into_iter().chain(drafted);
+        self.canvas_reaching(drawn.filter_map(|primitive| crate::style::reach(&primitive)))
+    }
+
+    /// [`Self::canvas`] when `drawn` is everything the marks draw, so a painter that has the
+    /// list at hand need not make it twice.
+    pub(crate) fn canvas_drawing(&self, drawn: &[Primitive]) -> Rect {
+        self.canvas_reaching(drawn.iter().filter_map(crate::style::reach))
+    }
+
+    /// The canvas when the marks put paint within `reaches`, which count only when the frame
+    /// lets marks overflow the picture.
+    fn canvas_reaching(&self, reaches: impl Iterator<Item = Rect>) -> Rect {
         let visible = self.visible();
         let reach = if self.frame.overflow {
-            let stage = crate::style::Stage::default();
-            let drafted = drafts
-                .iter()
-                .flat_map(|shape| crate::style::primitives(shape, self.style, self.unit, &stage));
-            crate::style::render_list(self)
-                .into_iter()
-                .chain(drafted)
-                .filter_map(|primitive| crate::style::reach(&primitive))
+            reaches
                 .fold(visible, |all, drawn| all.union(drawn))
                 .intersect(visible.inflate(
                     Frame::MAX_OVERFLOW * self.unit,

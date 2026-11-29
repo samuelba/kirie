@@ -49,7 +49,8 @@ pub fn render(
     }
     let kept =
         Region::clamp(document.visible(), base.width(), base.height()).ok_or(RenderError::Empty)?;
-    let canvas = document.canvas();
+    let drawn = render_list(document);
+    let canvas = document.canvas_drawing(&drawn);
     let area = canvas.area();
     if !area.is_finite() || area > MAX_CANVAS_PIXELS {
         return Err(RenderError::TooLarge);
@@ -101,7 +102,7 @@ pub fn render(
         Transform::identity(),
         None,
     );
-    for primitive in render_list(document) {
+    for primitive in drawn {
         draw(
             &mut pixmap,
             &primitive.transformed(Affine::translate(shift)),
