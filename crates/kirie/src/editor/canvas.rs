@@ -346,11 +346,13 @@ impl canvas::Program<Message> for Backdrop<'_> {
         };
         let kept = to_rectangle(transform.transform_rect_bbox(shown));
         // Without a frame the picture stands alone: anything drawn around it would look like
-        // part of it, though it is never saved.
-        if shown != canvas {
-            let on_screen = area
+        // part of it, though it is never saved. What fills the frame shows through a
+        // see-through picture, as in the saved image.
+        if shown != canvas || editor.see_through {
+            let filled = under(area, kept);
+            let on_screen = filled
                 .intersection(&Rectangle::with_size(bounds.size()))
-                .unwrap_or(area);
+                .unwrap_or(filled);
             match document.frame.background {
                 Some(color) => {
                     frame.fill_rectangle(on_screen.position(), on_screen.size(), color_of(color));
@@ -382,6 +384,27 @@ impl canvas::Program<Message> for Backdrop<'_> {
         }
         vec![frame.into_geometry()]
     }
+}
+
+/// `area` less a pixel on each side where `picture` reaches its edge: there the picture's own
+/// edge ends what shows, else the fill's soft edge peeks out past it as a hairline the saved
+/// image does not have.
+fn under(area: Rectangle, picture: Rectangle) -> Rectangle {
+    let meets = |edge: f32, picture: f32| {
+        if (edge - picture).abs() < 0.5 {
+            1.0
+        } else {
+            0.0
+        }
+    };
+    let left = area.x + meets(area.x, picture.x);
+    let top = area.y + meets(area.y, picture.y);
+    let right = area.x + area.width - meets(area.x + area.width, picture.x + picture.width);
+    let bottom = area.y + area.height - meets(area.y + area.height, picture.y + picture.height);
+    Rectangle::new(
+        Point::new(left, top),
+        Size::new((right - left).max(0.0), (bottom - top).max(0.0)),
+    )
 }
 
 /// The part of `clip` on a canvas of `size`: a clipped frame replaces the canvas bounds as its
@@ -497,4 +520,23 @@ pub(super) fn to_rectangle(rect: kurbo::Rect) -> Rectangle {
 fn transform_point(transform: kurbo::Affine, point: kurbo::Point) -> Point {
     let point = transform * point;
     Point::new(point.x as f32, point.y as f32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_fill_stops_short_of_the_edges_the_picture_reaches() {
+        let picture = Rectangle::new(Point::new(10.25, 20.0), Size::new(100.0, 50.0));
+        assert_eq!(
+            under(picture, picture),
+            Rectangle::new(Point::new(11.25, 21.0), Size::new(98.0, 48.0))
+        );
+        let grown_left = Rectangle::new(Point::new(0.0, 20.0), Size::new(110.25, 50.25));
+        assert_eq!(
+            under(grown_left, picture),
+            Rectangle::new(Point::new(0.0, 21.0), Size::new(109.25, 48.25))
+        );
+    }
 }
