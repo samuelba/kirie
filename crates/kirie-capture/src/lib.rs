@@ -67,30 +67,48 @@ pub enum Backend {
     Portal,
 }
 
+/// Every screen, and whether the compositor can show the overlay on a layer above every window.
+#[derive(Debug)]
+pub struct Capture {
+    pub backend: Backend,
+    pub frames: Vec<Frame>,
+    /// Whether the compositor offers `zwlr_layer_shell_v1`; false through Kirie's GNOME Shell
+    /// extension, which shows the overlay itself.
+    pub layer_shell: bool,
+}
+
 /// Captures every screen: through Kirie's GNOME Shell extension when it started this Kirie,
 /// through the compositor's capture protocol when it has one, else through the screenshot
 /// portal. `KIRIE_CAPTURE=portal` forces the portal.
-pub async fn capture(cursor: Cursor) -> Result<(Backend, Vec<Frame>), CaptureError> {
+pub async fn capture(cursor: Cursor) -> Result<Capture, CaptureError> {
     if shell::launched() {
         // The extension hands its trusted Wayland connection over once (WAYLAND_SOCKET); it
         // must be left for the overlay's windows, so no other Wayland connection is made here.
-        return Ok((Backend::Shell, shell::screens(&[]).await?));
+        return Ok(Capture {
+            backend: Backend::Shell,
+            frames: shell::screens(&[]).await?,
+            layer_shell: false,
+        });
     }
     let forced_portal = std::env::var("KIRIE_CAPTURE").is_ok_and(|value| value == "portal");
     if !forced_portal {
         match wayland::capture(cursor) {
-            Ok((protocol, frames)) => return Ok((Backend::Wayland(protocol), frames)),
+            Ok(capture) => return Ok(capture),
             Err(CaptureError::Unsupported) => {}
             Err(error) => {
                 tracing::warn!(%error, "the compositor's capture failed, asking the portal");
             }
         }
     }
-    let outputs = wayland::outputs()?;
+    let (globals, outputs) = wayland::outputs()?;
     let image = portal::screenshot(false).await?;
     let frames = portal::slice(&image, &outputs);
     if frames.is_empty() {
         return Err(CaptureError::NoScreens);
     }
-    Ok((Backend::Portal, frames))
+    Ok(Capture {
+        backend: Backend::Portal,
+        frames,
+        layer_shell: globals.layer_shell,
+    })
 }

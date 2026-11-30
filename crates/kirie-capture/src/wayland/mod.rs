@@ -21,7 +21,7 @@ use wayland_protocols::xdg::xdg_output::zv1::client::{zxdg_output_manager_v1, zx
 
 use crate::geometry::{Frame, Output, Rect, Transform};
 use crate::pixels::{PixelError, ShmFormat, View, to_rgba};
-use crate::{CaptureError, Cursor};
+use crate::{Backend, Capture, CaptureError, Cursor};
 
 pub(crate) const EXT_SOURCES: &str = "ext_output_image_capture_source_manager_v1";
 pub(crate) const EXT_COPY: &str = "ext_image_copy_capture_manager_v1";
@@ -174,18 +174,19 @@ pub enum Protocol {
     WlrScreencopy,
 }
 
-/// The screens and where they sit, without capturing them.
-pub fn outputs() -> Result<Vec<Output>, CaptureError> {
+/// The compositor's globals and its screens with where they sit, without capturing them.
+pub fn outputs() -> Result<(Globals, Vec<Output>), CaptureError> {
     let connection = Connection::connect_to_env()?;
     let (list, mut queue) = registry_queue_init::<State>(&connection)?;
     let mut state = State::default();
     let handle = queue.handle();
     bind_outputs(&list, &handle, &mut state, &mut queue)?;
-    Ok(state.outputs.iter().map(OutputState::output).collect())
+    let outputs = state.outputs.iter().map(OutputState::output).collect();
+    Ok((describe(&list), outputs))
 }
 
 /// Captures every screen with the best protocol the compositor offers.
-pub fn capture(cursor: Cursor) -> Result<(Protocol, Vec<Frame>), CaptureError> {
+pub fn capture(cursor: Cursor) -> Result<Capture, CaptureError> {
     let connection = Connection::connect_to_env()?;
     let (list, mut queue) = registry_queue_init::<State>(&connection)?;
     let globals = describe(&list);
@@ -208,7 +209,11 @@ pub fn capture(cursor: Cursor) -> Result<(Protocol, Vec<Frame>), CaptureError> {
             wlr::capture(&list, &shm, &handle, &mut state, &mut queue, cursor)?;
         }
     }
-    Ok((protocol, frames(&mut state)?))
+    Ok(Capture {
+        backend: Backend::Wayland(protocol),
+        frames: frames(&mut state)?,
+        layer_shell: globals.layer_shell,
+    })
 }
 
 /// Binds the global `I`, naming it if the compositor has none in `versions`.

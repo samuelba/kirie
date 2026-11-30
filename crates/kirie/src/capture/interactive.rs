@@ -29,7 +29,8 @@ fn take(cursor: bool, edit: bool) -> anyhow::Result<()> {
         Cursor::Hidden
     };
     let lookup = std::thread::spawn(kirie_capture::windows::start);
-    let (_, frames) = block_on(kirie_capture::capture(cursor))??;
+    let capture = block_on(kirie_capture::capture(cursor))??;
+    let frames = capture.frames;
     let lookup = lookup.join().unwrap_or_else(|_| {
         tracing::warn!("finding the windows failed; clicks take whole screens");
         kirie_capture::windows::Lookup::Found(Vec::new())
@@ -40,7 +41,7 @@ fn take(cursor: bool, edit: bool) -> anyhow::Result<()> {
     } else {
         overlay::Action::Copy
     };
-    let outcome = overlay::run(frames, windows, primary, host());
+    let outcome = overlay::run(frames, windows, primary, host(capture.layer_shell));
     if edit && !matches!(outcome, Ok(overlay::Outcome::Edit(_))) {
         block_on(ipc::resume())?;
     }
@@ -49,12 +50,10 @@ fn take(cursor: bool, edit: bool) -> anyhow::Result<()> {
 
 /// Where the overlay shows: in the GNOME Shell extension's window, on a layer above every
 /// window, or in a plain window where the compositor has no layers or `KIRIE_OVERLAY=window`.
-fn host() -> overlay::Host {
+fn host(layer_shell: bool) -> overlay::Host {
     if kirie_capture::shell::launched() {
         overlay::Host::Shell
-    } else if kirie_capture::wayland::globals().is_ok_and(|globals| globals.layer_shell)
-        && std::env::var("KIRIE_OVERLAY").as_deref() != Ok("window")
-    {
+    } else if layer_shell && std::env::var("KIRIE_OVERLAY").as_deref() != Ok("window") {
         overlay::Host::Layer
     } else {
         overlay::Host::Window
