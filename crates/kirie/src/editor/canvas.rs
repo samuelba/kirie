@@ -153,8 +153,10 @@ impl canvas::Program<Message> for Board<'_> {
             let clip = editor
                 .crop()
                 .map_or(kept, |_| Rectangle::with_size(bounds.size()));
-            let picked = frame.with_clip(clip, |frame| {
-                self.draw_marks(frame, image, transform, layer)
+            let picked = within(clip, bounds.size()).map_or_else(Vec::new, |clip| {
+                frame.with_clip(clip, |frame| {
+                    self.draw_marks(frame, image, transform, layer)
+                })
             });
             if layer.is_some() {
                 return vec![frame.into_geometry()];
@@ -370,14 +372,22 @@ impl canvas::Program<Message> for Backdrop<'_> {
         } else {
             iced::widget::image::FilterMethod::Linear
         };
-        frame.with_clip(kept, |frame| {
-            frame.draw_image(
-                picture,
-                canvas::Image::new(handle.clone()).filter_method(filter),
-            );
-        });
+        if let Some(kept) = within(kept, bounds.size()) {
+            frame.with_clip(kept, |frame| {
+                frame.draw_image(
+                    picture,
+                    canvas::Image::new(handle.clone()).filter_method(filter),
+                );
+            });
+        }
         vec![frame.into_geometry()]
     }
+}
+
+/// The part of `clip` on a canvas of `size`: a clipped frame replaces the canvas bounds as its
+/// clip rather than narrowing them, so an unbounded one would draw over the panels around it.
+fn within(clip: Rectangle, size: Size) -> Option<Rectangle> {
+    clip.intersection(&Rectangle::with_size(size))
 }
 
 fn scale(editor: &Editor, canvas: Size) -> f32 {
