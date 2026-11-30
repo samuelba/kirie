@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.6.0](https://github.com/samuelba/kirie/compare/v0.5.1...v0.6.0) (2026-11-30)
+
+
+### Features
+
+* **overlay:** offer to take all screens from the hint (@samuelba) ([0c46732](https://github.com/samuelba/kirie/commit/0c4673206641595147ef41f3b56c35614ea7d6d4))
+* **ui:** show translucent colors over a checkerboard (@samuelba) ([07e27e4](https://github.com/samuelba/kirie/commit/07e27e4a846ad9d5b99ecb811254a34eb6b18a67))
+
+
+### Bug Fixes
+
+* **editor:** keep the picture behind the side panels (@samuelba) ([418299a](https://github.com/samuelba/kirie/commit/418299af8d8ecf381ca40c91c87b0dda4fec5162))
+* **editor:** show the frame's fill through a see-through picture (@samuelba) ([fac218e](https://github.com/samuelba/kirie/commit/fac218e633ef1013ce21cb7bf0306a5c26328519))
+* stop hiding errors from the update and capture threads (@samuelba) ([ec85da4](https://github.com/samuelba/kirie/commit/ec85da45e3e76a4e30746e3f3d2342b4b56e7b9a))
+
+
+### Performance Improvements
+
+* **annotate:** lay out and load text without needless copies (@samuelba) ([761f142](https://github.com/samuelba/kirie/commit/761f142c6dd167427adfccd58b52baa1d472e992))
+* **capture:** reuse the capture's globals for the overlay host (@samuelba) ([f8ca8e7](https://github.com/samuelba/kirie/commit/f8ca8e7b6eb4b1a6faa869bc8e76f4f8c671e2f1))
+* **capture:** turn each screen without an extra copy (@samuelba) ([2d749bc](https://github.com/samuelba/kirie/commit/2d749bc696e3bf80201e46f05d85a9557cb6d854))
+
 ## [0.5.1](https://github.com/samuelba/kirie/compare/v0.5.0...v0.5.1) (2026-11-25)
 
 
