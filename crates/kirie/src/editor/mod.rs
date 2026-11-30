@@ -138,6 +138,9 @@ pub struct Editor {
     placement: window::Placement,
     palette: Palette,
     image: Option<(RgbaImage, image::Handle)>,
+    /// Some of the image lets what is under it show, such as the gaps between screens of
+    /// different sizes.
+    see_through: bool,
     path: Option<PathBuf>,
     annotator: Annotator,
     /// The document as last opened, saved or copied, to tell unsaved changes.
@@ -200,6 +203,7 @@ impl Editor {
             placement,
             palette: Palette::DARK,
             image: None,
+            see_through: false,
             path: None,
             annotator: Annotator::new(blank.clone(), paint, swatches),
             kept: blank,
@@ -263,6 +267,7 @@ impl Editor {
         self.kept = document.clone();
         self.annotator.history = History::new(document);
         self.annotator.follow_style(drawing.style);
+        self.see_through = loaded.image.pixels().any(|pixel| pixel[3] < u8::MAX);
         self.image = Some((loaded.image, handle));
         self.path = loaded.path;
         self.viewport = Viewport::fitted();

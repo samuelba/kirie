@@ -1,6 +1,7 @@
 //! Kirie's design language: a calm, flat dark or light surface with one vermilion accent, on a
 //! 4 px grid with soft radii. The overlay and the editor both draw from these tokens.
 
+pub mod checker;
 pub mod icon;
 pub mod widget;
 

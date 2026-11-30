@@ -3,11 +3,12 @@
 
 use iced::mouse::{self, Interaction};
 use iced::widget::canvas::{self, Action, Frame, Geometry, Path, Stroke, gradient};
-use iced::widget::{column, container, row, text, text_input};
+use iced::widget::{column, row, text, text_input};
 use iced::{Alignment, Background, Border, Color, Element, Length, Point, Rectangle, Renderer};
 use kirie_annotate::{Rgba, StyleId};
+use kirie_ui::checker;
 use kirie_ui::icon::Icon;
-use kirie_ui::widget::{icon_button, pill};
+use kirie_ui::widget::{color_dot, icon_button, pill};
 use kirie_ui::{Palette, radius, space};
 
 use crate::annotate::paint::color_of;
@@ -232,18 +233,7 @@ pub fn view(picker: &Picker, palette: Palette) -> Element<'_, Event> {
         Target::Change(Slot::Default(_)) => "Change this color",
         Target::Change(Slot::Custom(_)) => "Change your color",
     };
-    let preview = container(text("")).width(26).height(26).style({
-        let color = color_of(picker.color());
-        move |_| container::Style {
-            background: Some(Background::Color(color)),
-            border: Border {
-                color: Color::WHITE.scale_alpha(0.35),
-                width: 1.0,
-                radius: radius::PILL.into(),
-            },
-            ..container::Style::default()
-        }
-    });
+    let preview = color_dot(color_of(picker.color()), 26.0);
     let hex = text_input("#rrggbb", &picker.hex)
         .on_input(Event::Hex)
         .on_submit(Event::Apply)
@@ -444,7 +434,7 @@ impl canvas::Program<Event> for Field {
                 ring(&mut frame, &knob(x, size.height));
             }
             Area::Alpha(alpha) => {
-                checker(&mut frame, size);
+                checker::rectangle(&mut frame, &area, size, 7.0);
                 let solid = color_of(self.hsv.to_rgba());
                 let fade = gradient::Linear::new(Point::ORIGIN, Point::new(size.width, 0.0))
                     .add_stop(0.0, solid.scale_alpha(0.0))
@@ -478,32 +468,6 @@ fn knob(x: f32, height: f32) -> Path {
         iced::Size::new(6.0, height),
         3.0.into(),
     )
-}
-
-/// Light and dark squares, which show through what is translucent.
-fn checker(frame: &mut Frame, size: iced::Size) {
-    const CELL: f32 = 7.0;
-    frame.fill(
-        &Path::rounded_rectangle(Point::ORIGIN, size, radius::CONTROL.into()),
-        Color::from_rgb8(0xf2, 0xf2, 0xf2),
-    );
-    let dark = Path::new(|path| {
-        let mut x = 0.0;
-        let mut column = 0u32;
-        while x < size.width {
-            let mut y = if column.is_multiple_of(2) { 0.0 } else { CELL };
-            while y < size.height {
-                path.rectangle(
-                    Point::new(x, y),
-                    iced::Size::new(CELL.min(size.width - x), CELL.min(size.height - y)),
-                );
-                y += 2.0 * CELL;
-            }
-            x += CELL;
-            column += 1;
-        }
-    });
-    frame.fill(&dark, Color::from_rgb8(0xc8, 0xc8, 0xc8));
 }
 
 #[cfg(test)]

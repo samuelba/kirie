@@ -2,9 +2,10 @@
 //! they sit on.
 
 use iced::overlay::menu;
-use iced::widget::{button, container, pick_list, row, slider, svg, text, tooltip};
+use iced::widget::{Canvas, button, container, pick_list, row, slider, stack, svg, text, tooltip};
 use iced::{Background, Border, Color, Element, Length, Shadow, Vector};
 
+use crate::checker;
 use crate::icon::Icon;
 use crate::{Palette, radius, space};
 
@@ -186,19 +187,7 @@ pub fn swatch<'a, Message: Clone + 'a>(
     palette: Palette,
     on_press: Message,
 ) -> Element<'a, Message> {
-    let dot = container(text(""))
-        .width(18)
-        .height(18)
-        .style(move |_| container::Style {
-            background: Some(Background::Color(color)),
-            border: Border {
-                color: Color::WHITE.scale_alpha(0.35),
-                width: 1.0,
-                radius: radius::PILL.into(),
-            },
-            ..container::Style::default()
-        });
-    button(container(dot).center(Length::Fill))
+    button(container(color_dot(color, 18.0)).center(Length::Fill))
         .width(28)
         .height(28)
         .padding(0)
@@ -221,6 +210,27 @@ pub fn swatch<'a, Message: Clone + 'a>(
             snap: true,
         })
         .into()
+}
+
+/// A round dot of `color`, `side` wide, over light and dark squares when it is translucent.
+pub fn color_dot<'a, Message: 'a>(color: Color, side: f32) -> Element<'a, Message> {
+    let dot = container(text(""))
+        .width(side)
+        .height(side)
+        .style(move |_| container::Style {
+            background: Some(Background::Color(color)),
+            border: Border {
+                color: Color::WHITE.scale_alpha(0.35),
+                width: 1.0,
+                radius: radius::PILL.into(),
+            },
+            ..container::Style::default()
+        });
+    if color.a < 1.0 {
+        stack![Canvas::new(checker::Disc).width(side).height(side), dot].into()
+    } else {
+        dot.into()
+    }
 }
 
 /// A round button the size of a swatch, with an icon.

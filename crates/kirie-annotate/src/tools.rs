@@ -332,6 +332,11 @@ impl Draft {
     /// The mark as it would be if released now, to show while drawing.
     pub fn preview(&self) -> Option<Kind> {
         match self {
+            Draft::Span { tool, start, end }
+                if *tool != Tool::Bubble && start.distance(*end) < MIN_DRAG =>
+            {
+                None
+            }
             Draft::Span { tool, start, end } => span_kind(*tool, *start, *end),
             Draft::Stroke { tool, points } => match tool {
                 Tool::Highlighter => Some(Kind::Highlighter {
@@ -369,7 +374,6 @@ impl Draft {
     /// The edit the draft makes when released, if it made anything.
     pub fn finish(self, paint: Paint) -> Option<Op> {
         match self {
-            Draft::Span { start, end, .. } if start.distance(end) < MIN_DRAG => None,
             Draft::Marquee { .. }
             | Draft::Span {
                 tool: Tool::Bubble, ..
@@ -531,6 +535,31 @@ mod tests {
             drawn(Tool::Rectangle, Point::ORIGIN, Point::new(1.0, 1.0)),
             None
         );
+    }
+
+    #[test]
+    fn a_press_without_a_drag_shows_nothing_until_it_would_make_something() {
+        for tool in [Tool::Arrow, Tool::Line, Tool::Rectangle, Tool::Blur] {
+            let Press::Draft(draft) = press(
+                tool,
+                Point::ORIGIN,
+                &doc(),
+                Paint::default(),
+                4.0,
+                &[],
+                false,
+            ) else {
+                panic!("{tool:?} started no draft");
+            };
+            let pressed = draft.drag(Point::new(1.0, 1.0), false);
+            assert_eq!(pressed.preview(), None, "{tool:?}");
+            assert!(
+                pressed
+                    .drag(Point::new(40.0, 30.0), false)
+                    .preview()
+                    .is_some()
+            );
+        }
     }
 
     #[test]
