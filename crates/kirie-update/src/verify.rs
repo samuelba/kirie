@@ -6,6 +6,8 @@ use minisign_verify::{PublicKey, Signature};
 use semver::Version;
 use sha2::{Digest, Sha256};
 
+use crate::UpdateError;
+
 /// The release key's public half: the second line of packaging/minisign.pub. CI checks that the
 /// two match.
 const RELEASE_KEY: &str = "RWQnRRohusKyNk1BV+AejdPK/q7tZpn//TYfCMQyIpBQACHZapjioxdi";
@@ -17,7 +19,7 @@ const RELEASE_KEY: &str = "RWQnRRohusKyNk1BV+AejdPK/q7tZpn//TYfCMQyIpBQACHZapjio
 pub struct Sums(BTreeMap<String, String>);
 
 impl Sums {
-    pub fn verified(sums: &str, signature: &str, version: &Version) -> Result<Self, String> {
+    pub fn verified(sums: &str, signature: &str, version: &Version) -> Result<Self, UpdateError> {
         Self::verified_with(RELEASE_KEY, sums, signature, version)
     }
 
@@ -26,35 +28,37 @@ impl Sums {
         sums: &str,
         signature: &str,
         version: &Version,
-    ) -> Result<Self, String> {
-        let key = PublicKey::from_base64(key.trim())
-            .map_err(|error| format!("bad release key: {error}"))?;
-        let signature = Signature::decode(signature)
-            .map_err(|error| format!("the release's signature is unreadable: {error}"))?;
+    ) -> Result<Self, UpdateError> {
+        let key = PublicKey::from_base64(key.trim()).map_err(|error| {
+            UpdateError::Unsigned(format!("the release key is unreadable: {error}"))
+        })?;
+        let signature = Signature::decode(signature).map_err(|error| {
+            UpdateError::Unsigned(format!("the signature is unreadable: {error}"))
+        })?;
         key.verify(sums.as_bytes(), &signature, false)
-            .map_err(|_| "the release's checksums are not signed by the release key".to_owned())?;
+            .map_err(|_| UpdateError::Unsigned("the signature does not match".to_owned()))?;
         let expected = format!("kirie {version}");
         if signature.trusted_comment() != expected {
-            return Err(format!(
-                "the release's signature is for {:?}, not {expected:?}",
-                signature.trusted_comment()
-            ));
+            return Err(UpdateError::WrongVersion {
+                signed: signature.trusted_comment().to_owned(),
+                expected,
+            });
         }
         Ok(Self(parse(sums)))
     }
 
-    pub fn hash(&self, name: &str) -> Result<&str, String> {
+    pub fn hash(&self, name: &str) -> Result<&str, UpdateError> {
         self.0
             .get(name)
             .map(String::as_str)
-            .ok_or_else(|| format!("{name} is missing from the release's checksums"))
+            .ok_or_else(|| UpdateError::Unlisted(name.to_owned()))
     }
 
-    pub fn check(&self, name: &str, content: &[u8]) -> Result<(), String> {
+    pub fn check(&self, name: &str, content: &[u8]) -> Result<(), UpdateError> {
         if sha256_hex(content) == self.hash(name)? {
             Ok(())
         } else {
-            Err(format!("{name} does not match its checksum"))
+            Err(UpdateError::Checksum(name.to_owned()))
         }
     }
 }
@@ -126,22 +130,40 @@ Rdk4yywPgAzrCKhA270nNRIKDU1B52DdfsPXZzIirc1jaqlOqiQMGnHgeVYg2aLduiYMB+1+cyFOxYK7
         assert!(sums.check("install.sh", b"echo hi").is_ok());
         let replayed =
             Sums::verified_with(TEST_KEY, TEST_SUMS, TEST_SIGNATURE, &Version::new(1, 2, 4));
-        assert!(replayed.unwrap_err().contains("kirie 1.2.3"));
-        let tampered = TEST_SUMS.replace("install.sh", "install.sh.evil");
-        assert!(
-            Sums::verified_with(TEST_KEY, &tampered, TEST_SIGNATURE, &Version::new(1, 2, 3))
-                .is_err()
+        assert_eq!(
+            replayed.unwrap_err(),
+            UpdateError::WrongVersion {
+                signed: "kirie 1.2.3".to_owned(),
+                expected: "kirie 1.2.4".to_owned(),
+            }
         );
+        let tampered = TEST_SUMS.replace("install.sh", "install.sh.evil");
+        assert!(matches!(
+            Sums::verified_with(TEST_KEY, &tampered, TEST_SIGNATURE, &Version::new(1, 2, 3)),
+            Err(UpdateError::Unsigned(_))
+        ));
     }
 
     #[test]
     fn unsigned_checksums_are_refused() {
         let version = Version::new(1, 2, 3);
-        assert!(Sums::verified_with("not a key", "", "", &version).is_err());
-        assert!(Sums::verified(TEST_SUMS, TEST_SIGNATURE, &version).is_err());
+        assert!(matches!(
+            Sums::verified_with("not a key", "", "", &version),
+            Err(UpdateError::Unsigned(_))
+        ));
+        assert!(matches!(
+            Sums::verified(TEST_SUMS, TEST_SIGNATURE, &version),
+            Err(UpdateError::Unsigned(_))
+        ));
         let sums = Sums(parse(&format!("{}  install.sh", sha256_hex(b"echo hi"))));
         assert!(sums.check("install.sh", b"echo hi").is_ok());
-        assert!(sums.check("install.sh", b"rm -rf /").is_err());
-        assert!(sums.hash("missing").is_err());
+        assert_eq!(
+            sums.check("install.sh", b"rm -rf /"),
+            Err(UpdateError::Checksum("install.sh".to_owned()))
+        );
+        assert_eq!(
+            sums.hash("missing"),
+            Err(UpdateError::Unlisted("missing".to_owned()))
+        );
     }
 }

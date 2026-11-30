@@ -11,7 +11,7 @@ pub fn run() -> anyhow::Result<()> {
         ),
         "Kirie was not installed with the install script; update it the way it was installed"
     );
-    let Some(latest) = release::check_blocking().map_err(anyhow::Error::msg)? else {
+    let Some(latest) = release::check_blocking()? else {
         println!("Kirie {} is the latest version.", release::CURRENT_VERSION);
         return Ok(());
     };
@@ -25,7 +25,6 @@ pub fn run() -> anyhow::Result<()> {
         &latest.version,
         crate::desktop::extension::dir().as_deref(),
         true,
-    )
-    .map_err(anyhow::Error::msg)?;
+    )?;
     Ok(())
 }

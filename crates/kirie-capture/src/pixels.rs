@@ -63,6 +63,17 @@ impl ShmFormat {
     const fn has_alpha(self) -> bool {
         matches!(self, Self::Argb8888 | Self::Abgr8888)
     }
+
+    /// One pixel of this format, as its bytes lie in memory, in RGBA.
+    const fn rgba(self, pixel: [u8; 4]) -> [u8; 4] {
+        let (red, blue) = if self.swaps_red_and_blue() {
+            (pixel[2], pixel[0])
+        } else {
+            (pixel[0], pixel[2])
+        };
+        let alpha = if self.has_alpha() { pixel[3] } else { 255 };
+        [red, pixel[1], blue, alpha]
+    }
 }
 
 /// Why a buffer could not be read.
@@ -96,13 +107,7 @@ pub fn to_rgba(
         let source = if y_invert { height as usize - 1 - y } else { y };
         let start = source * stride as usize;
         for pixel in bytes[start..start + row].as_chunks::<4>().0 {
-            let (r, b) = if format.swaps_red_and_blue() {
-                (pixel[2], pixel[0])
-            } else {
-                (pixel[0], pixel[2])
-            };
-            let a = if format.has_alpha() { pixel[3] } else { 255 };
-            out.extend_from_slice(&[r, pixel[1], b, a]);
+            out.extend_from_slice(&format.rgba(*pixel));
         }
     }
     Ok(RgbaImage::from_raw(width, height, out).expect("the buffer has width × height pixels"))
@@ -177,18 +182,8 @@ impl<'a> View<'a> {
             y
         };
         let start = row as usize * self.stride as usize + x as usize * 4;
-        let pixel = self.bytes.get(start..start + 4)?;
-        let (red, blue) = if self.format.swaps_red_and_blue() {
-            (pixel[2], pixel[0])
-        } else {
-            (pixel[0], pixel[2])
-        };
-        let alpha = if self.format.has_alpha() {
-            pixel[3]
-        } else {
-            255
-        };
-        Some(Rgba([red, pixel[1], blue, alpha]))
+        let pixel = self.bytes.get(start..)?.first_chunk::<4>()?;
+        Some(Rgba(self.format.rgba(*pixel)))
     }
 }
 

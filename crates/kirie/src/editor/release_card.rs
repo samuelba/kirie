@@ -10,7 +10,9 @@ use kirie_ui::widget::{floating, primary_button, secondary_button, small_icon_bu
 
 use super::{Editor, Message};
 use crate::storage::updates;
-use kirie_update::{self as release, CURRENT_VERSION, InstallKind, Installed, Release};
+use kirie_update::{
+    self as release, CURRENT_VERSION, InstallKind, Installed, Release, UpdateError,
+};
 
 const CARD_WIDTH: f32 = 340.0;
 /// How often an open editor looks at the clock to tell whether a look for a release is due.
@@ -24,7 +26,7 @@ enum Card {
     Updating,
     /// The new binary is in place; new screenshots run it, this editor once opened again.
     Installed(Installed),
-    Failed(String),
+    Failed(UpdateError),
 }
 
 /// Looking for newer releases, and what was found.
@@ -64,7 +66,7 @@ enum Lookup {
     Idle,
     Checking,
     UpToDate,
-    Failed(String),
+    Failed(UpdateError),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,11 +79,11 @@ pub enum Event {
     },
     Checked {
         manual: bool,
-        result: Result<Option<Release>, String>,
+        result: Result<Option<Release>, UpdateError>,
     },
     /// Update a script install; open the release page for other installs.
     Update,
-    Updated(Result<Installed, String>),
+    Updated(Result<Installed, UpdateError>),
     /// The release page, with its notes.
     OpenRelease,
     Skip,
@@ -166,7 +168,7 @@ impl Editor {
         }
     }
 
-    fn release_checked(&mut self, manual: bool, result: Result<Option<Release>, String>) {
+    fn release_checked(&mut self, manual: bool, result: Result<Option<Release>, UpdateError>) {
         let found = match result {
             Ok(Some(found)) => found,
             Ok(None) => {
@@ -243,6 +245,10 @@ impl Editor {
             Lookup::Idle => (None, Some(check())),
             Lookup::Checking => (Some("Checking for updates…".to_owned()), None),
             Lookup::UpToDate => (Some("Kirie is up to date".to_owned()), None),
+            Lookup::Failed(UpdateError::Network { .. }) => (
+                Some("Cannot check for updates: GitHub cannot be reached".to_owned()),
+                Some(check()),
+            ),
             Lookup::Failed(error) => (
                 Some(format!("Cannot check for updates: {error}")),
                 Some(check()),
@@ -307,11 +313,22 @@ impl Editor {
                         Some(notes()),
                     )
                 }
-                Card::Failed(error) => (
-                    "The update failed".to_owned(),
-                    text(error.clone()).size(13).color(palette.danger).into(),
-                    Some(notes()),
-                ),
+                Card::Failed(error) => {
+                    let failure = Failure::of(error);
+                    let mut buttons = row![].spacing(space::S);
+                    if failure.retry {
+                        buttons = buttons.push(secondary_button(
+                            "Try again",
+                            palette,
+                            Message::Release(Event::Update),
+                        ));
+                    }
+                    (
+                        failure.title.to_owned(),
+                        text(failure.words).size(13).color(palette.danger).into(),
+                        Some(buttons.push(notes()).into()),
+                    )
+                }
             };
         let mut header =
             row![text(title).size(15), Space::new().width(Length::Fill)].align_y(Alignment::Center);
@@ -336,6 +353,39 @@ impl Editor {
                 .padding(space::L)
                 .into(),
         )
+    }
+}
+
+/// What the card says about a failed update.
+#[derive(Debug, PartialEq, Eq)]
+struct Failure {
+    title: &'static str,
+    words: String,
+    /// Whether trying again can help: the network may come back, a refused download will not.
+    retry: bool,
+}
+
+impl Failure {
+    fn of(error: &UpdateError) -> Self {
+        let (title, words, retry) = match error {
+            UpdateError::Network { .. } => (
+                "Cannot reach GitHub",
+                "Nothing was installed. Check the connection, then try again.".to_owned(),
+                true,
+            ),
+            error if error.is_refused() => (
+                "The update was refused",
+                format!("Nothing was installed, because the download failed its check: {error}."),
+                false,
+            ),
+            UpdateError::Interrupted(_) => ("The update stopped", error.to_string(), true),
+            error => ("The update failed", error.to_string(), false),
+        };
+        Self {
+            title,
+            words,
+            retry,
+        }
     }
 }
 
@@ -374,13 +424,20 @@ mod tests {
         }
     }
 
+    fn offline() -> UpdateError {
+        UpdateError::Network {
+            what: "install.sh".into(),
+            reason: "connection refused".into(),
+        }
+    }
+
     fn editor_with(install: InstallKind) -> Editor {
         let mut editor = Editor::boot(None).0;
         editor.updates.install = install;
         editor
     }
 
-    fn checked(editor: &mut Editor, manual: bool, result: Result<Option<Release>, String>) {
+    fn checked(editor: &mut Editor, manual: bool, result: Result<Option<Release>, UpdateError>) {
         let _ = editor.update(Message::Release(Event::Checked { manual, result }));
     }
 
@@ -408,7 +465,12 @@ mod tests {
             Card::Installed(_)
         ));
         assert_eq!(
-            card_after_check(&Card::Failed("x".into()), &InstallKind::Other, &v9, false),
+            card_after_check(
+                &Card::Failed(UpdateError::Installer("x".into())),
+                &InstallKind::Other,
+                &v9,
+                false
+            ),
             Card::Available
         );
     }
@@ -454,8 +516,34 @@ mod tests {
         let mut editor = editor_with(InstallKind::Script { installed: None });
         checked(&mut editor, false, Ok(Some(found(Version::new(9, 9, 9)))));
         let _ = editor.update(Message::Release(Event::Update));
-        let _ = editor.update(Message::Release(Event::Updated(Err("no network".into()))));
-        assert_eq!(editor.updates.card, Card::Failed("no network".into()));
+        let _ = editor.update(Message::Release(Event::Updated(Err(offline()))));
+        assert_eq!(editor.updates.card, Card::Failed(offline()));
+        let _ = editor.update(Message::Release(Event::Update));
+        assert_eq!(
+            editor.updates.card,
+            Card::Updating,
+            "an offline update can be retried"
+        );
+    }
+
+    #[test]
+    fn being_offline_is_told_apart_from_a_refused_download() {
+        let offline = Failure::of(&offline());
+        let unsigned = Failure::of(&UpdateError::Unsigned(
+            "the signature does not match".into(),
+        ));
+        let tampered = Failure::of(&UpdateError::Checksum("install.sh".into()));
+        assert_ne!(offline.title, unsigned.title);
+        assert!(offline.retry);
+        assert!(!unsigned.retry && !tampered.retry);
+        assert_eq!(unsigned.title, tampered.title);
+        assert!(
+            tampered
+                .words
+                .contains("install.sh does not match its checksum")
+        );
+        let installer = Failure::of(&UpdateError::Installer("the disk is full".into()));
+        assert_eq!(installer.words, "the disk is full");
     }
 
     #[test]
@@ -470,14 +558,26 @@ mod tests {
     fn the_about_card_tells_how_the_check_went() {
         let mut editor = editor_with(InstallKind::Other);
         assert_eq!(editor.release_status().1.unwrap().0, "Check for updates");
-        checked(&mut editor, false, Err("offline".into()));
+        checked(&mut editor, false, Err(offline()));
         assert_eq!(
             editor.updates.lookup,
             Lookup::Idle,
             "a check of its own fails quietly"
         );
-        checked(&mut editor, true, Err("offline".into()));
-        assert!(editor.release_status().0.unwrap().contains("offline"));
+        checked(&mut editor, true, Err(offline()));
+        assert!(
+            editor
+                .release_status()
+                .0
+                .unwrap()
+                .contains("GitHub cannot be reached")
+        );
+        checked(
+            &mut editor,
+            true,
+            Err(UpdateError::NotARelease("bad tag".into())),
+        );
+        assert!(editor.release_status().0.unwrap().contains("bad tag"));
         checked(&mut editor, true, Ok(None));
         assert_eq!(
             editor.release_status(),

@@ -93,17 +93,21 @@ impl Transform {
 
     /// Turns a buffer captured in the output's own orientation into the image as it is shown.
     /// `wl_output.transform` rotates counter-clockwise, so showing it rotates clockwise.
-    pub fn apply(self, image: &RgbaImage) -> RgbaImage {
-        let flipped = || imageops::flip_horizontal(image);
+    pub fn apply(self, mut image: RgbaImage) -> RgbaImage {
+        if matches!(
+            self,
+            Self::Flipped | Self::Flipped90 | Self::Flipped180 | Self::Flipped270
+        ) {
+            imageops::flip_horizontal_in_place(&mut image);
+        }
         match self {
-            Self::Normal => image.clone(),
-            Self::Rotate90 => imageops::rotate270(image),
-            Self::Rotate180 => imageops::rotate180(image),
-            Self::Rotate270 => imageops::rotate90(image),
-            Self::Flipped => flipped(),
-            Self::Flipped90 => imageops::rotate270(&flipped()),
-            Self::Flipped180 => imageops::rotate180(&flipped()),
-            Self::Flipped270 => imageops::rotate90(&flipped()),
+            Self::Normal | Self::Flipped => image,
+            Self::Rotate90 | Self::Flipped90 => imageops::rotate270(&image),
+            Self::Rotate180 | Self::Flipped180 => {
+                imageops::rotate180_in_place(&mut image);
+                image
+            }
+            Self::Rotate270 | Self::Flipped270 => imageops::rotate90(&image),
         }
     }
 }
@@ -236,16 +240,55 @@ mod tests {
         let red = Rgba([255, 0, 0, 255]);
         let mut buffer = solid(2, 1, [0, 0, 0, 255]);
         buffer.put_pixel(0, 0, red);
-        let shown = Transform::Rotate90.apply(&buffer);
+        let shown = Transform::Rotate90.apply(buffer.clone());
         assert_eq!(shown.dimensions(), (1, 2));
         assert_eq!(shown.get_pixel(0, 1), &red);
-        assert_eq!(Transform::Rotate270.apply(&buffer).get_pixel(0, 0), &red);
-        assert_eq!(Transform::Flipped.apply(&buffer).get_pixel(1, 0), &red);
-        assert_eq!(Transform::Rotate180.apply(&buffer).get_pixel(1, 0), &red);
-        assert_eq!(Transform::Normal.apply(&buffer), buffer);
-        assert_eq!(Transform::Flipped180.apply(&buffer).get_pixel(0, 0), &red);
-        assert_eq!(Transform::Flipped90.apply(&buffer).dimensions(), (1, 2));
-        assert_eq!(Transform::Flipped270.apply(&buffer).dimensions(), (1, 2));
+        assert_eq!(
+            Transform::Rotate270.apply(buffer.clone()).get_pixel(0, 0),
+            &red
+        );
+        assert_eq!(
+            Transform::Flipped.apply(buffer.clone()).get_pixel(1, 0),
+            &red
+        );
+        assert_eq!(
+            Transform::Rotate180.apply(buffer.clone()).get_pixel(1, 0),
+            &red
+        );
+        assert_eq!(Transform::Normal.apply(buffer.clone()), buffer);
+        assert_eq!(
+            Transform::Flipped180.apply(buffer.clone()).get_pixel(0, 0),
+            &red
+        );
+        assert_eq!(
+            Transform::Flipped90.apply(buffer.clone()).dimensions(),
+            (1, 2)
+        );
+        assert_eq!(
+            Transform::Flipped270.apply(buffer.clone()).dimensions(),
+            (1, 2)
+        );
+    }
+
+    #[test]
+    fn transforms_in_place_match_rotating_copies() {
+        let buffer = RgbaImage::from_fn(3, 2, |x, y| {
+            Rgba([u8::try_from(x + 3 * y).unwrap_or_default(), 0, 0, 255])
+        });
+        let flipped = imageops::flip_horizontal(&buffer);
+        let expected = [
+            (Transform::Normal, buffer.clone()),
+            (Transform::Rotate90, imageops::rotate270(&buffer)),
+            (Transform::Rotate180, imageops::rotate180(&buffer)),
+            (Transform::Rotate270, imageops::rotate90(&buffer)),
+            (Transform::Flipped, flipped.clone()),
+            (Transform::Flipped90, imageops::rotate270(&flipped)),
+            (Transform::Flipped180, imageops::rotate180(&flipped)),
+            (Transform::Flipped270, imageops::rotate90(&flipped)),
+        ];
+        for (transform, shown) in expected {
+            assert_eq!(transform.apply(buffer.clone()), shown, "{transform:?}");
+        }
     }
 
     #[test]

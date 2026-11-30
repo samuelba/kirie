@@ -55,7 +55,9 @@ pub fn capture(area: Area, target: &Target, cursor: bool) -> anyhow::Result<()> 
         Cursor::Hidden
     };
     let lookup = (area == Area::Window).then(|| std::thread::spawn(kirie_capture::windows::start));
-    let (protocol, frames) = block_on(kirie_capture::capture(cursor))??;
+    let kirie_capture::Capture {
+        backend, frames, ..
+    } = block_on(kirie_capture::capture(cursor))??;
     let bounds = geometry::bounds(&frames).context("no screens")?;
     let part = match area {
         Area::All => bounds,
@@ -93,7 +95,7 @@ pub fn capture(area: Area, target: &Target, cursor: bool) -> anyhow::Result<()> 
                 .save(path)
                 .with_context(|| format!("cannot write {}", path.display()))?;
             eprintln!(
-                "Saved {width}×{height} via {protocol:?} to {}",
+                "Saved {width}×{height} via {backend:?} to {}",
                 path.display()
             );
         }

@@ -22,7 +22,7 @@ use super::cosmic::toplevel_info::{
     zcosmic_toplevel_handle_v1::{self, ZcosmicToplevelHandleV1},
     zcosmic_toplevel_info_v1::{self, ZcosmicToplevelInfoV1},
 };
-use super::{OutputState, State, bind_outputs, ext, wait_until};
+use super::{OutputState, State, bind, bind_outputs, ext, wait_until};
 use crate::geometry::{Frame, Rect};
 use crate::stacking::{self, Matches};
 use crate::windows::Window;
@@ -72,9 +72,8 @@ pub fn toplevels() -> Result<Toplevels, CaptureError> {
     let info: ZcosmicToplevelInfoV1 = list
         .bind(&handle, 3..=3, ())
         .map_err(|_| CaptureError::Unsupported)?;
-    let bind_error = |error| CaptureError::Protocol(format!("{error}"));
-    let toplevels: ExtForeignToplevelListV1 = list.bind(&handle, 1..=1, ()).map_err(bind_error)?;
-    let workspaces: ExtWorkspaceManagerV1 = list.bind(&handle, 1..=1, ()).map_err(bind_error)?;
+    let toplevels: ExtForeignToplevelListV1 = bind(&list, &handle, 1..=1, ())?;
+    let workspaces: ExtWorkspaceManagerV1 = bind(&list, &handle, 1..=1, ())?;
     let mut state = State::default();
     bind_outputs(&list, &handle, &mut state, &mut queue)?;
     let details = state
@@ -141,10 +140,7 @@ impl Toplevels {
             .list
             .bind(&handle, 1..=1, ())
             .map_err(|_| CaptureError::Unsupported)?;
-        let shm: WlShm = self
-            .list
-            .bind(&handle, 1..=1, ())
-            .map_err(|error| CaptureError::Protocol(format!("no wl_shm: {error}")))?;
+        let shm: WlShm = bind(&self.list, &handle, 1..=1, ())?;
         let captured: Vec<usize> = overlapping(visible)
             .iter()
             .enumerate()
@@ -170,7 +166,10 @@ impl Toplevels {
         manager.destroy();
         copied?;
         let mut matches: Vec<Option<Matches>> = vec![None; visible.len()];
-        for (pending, &at) in self.state.pending.iter().zip(&captured) {
+        for (pending, &at) in std::mem::take(&mut self.state.pending)
+            .into_iter()
+            .zip(&captured)
+        {
             match pending.view(|view| Matches::new(visible[at].1.rect, view, frames)) {
                 Ok(found) => matches[at] = Some(found),
                 Err(reason) => {
@@ -178,7 +177,6 @@ impl Toplevels {
                 }
             }
         }
-        self.state.pending.clear();
         Ok(stacking::order(&matches))
     }
 

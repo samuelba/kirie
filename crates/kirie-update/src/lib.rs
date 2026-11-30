@@ -1,8 +1,10 @@
 //! Looking up the latest release on GitHub, and updating an install made by `install.sh`.
 
+mod error;
 mod install;
 mod verify;
 
+pub use error::UpdateError;
 pub use install::{Installed, install, install_blocking};
 
 use std::path::{Path, PathBuf};
@@ -47,28 +49,52 @@ struct Latest {
 }
 
 /// Asks GitHub for the latest release; `None` when the running build is up to date.
-pub async fn check() -> Result<Option<Release>, String> {
+pub async fn check() -> Result<Option<Release>, UpdateError> {
     off_the_runtime(check_blocking).await
 }
 
 /// Runs blocking network work on tokio's blocking threads.
 async fn off_the_runtime<T: Send + 'static>(
-    work: impl FnOnce() -> Result<T, String> + Send + 'static,
-) -> Result<T, String> {
+    work: impl FnOnce() -> Result<T, UpdateError> + Send + 'static,
+) -> Result<T, UpdateError> {
     tokio::task::spawn_blocking(work)
         .await
-        .unwrap_or_else(|_| Err("cancelled".to_owned()))
+        .unwrap_or_else(|error| Err(interrupted(error)))
 }
 
-pub fn check_blocking() -> Result<Option<Release>, String> {
-    let url = latest_release_api(REPOSITORY)
-        .ok_or_else(|| format!("the repository {REPOSITORY} is not on GitHub"))?;
+/// Why the blocking work never returned: a bug made it panic, or the runtime shut down.
+fn interrupted(error: tokio::task::JoinError) -> UpdateError {
+    if !error.is_panic() {
+        return UpdateError::Interrupted("Kirie is shutting down".to_owned());
+    }
+    let panic = error.into_panic();
+    let message = panic
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("no message");
+    tracing::error!(message, "the update work panicked");
+    UpdateError::Interrupted(format!("Kirie hit a bug: {message}"))
+}
+
+pub fn check_blocking() -> Result<Option<Release>, UpdateError> {
+    let url = latest_release_api(REPOSITORY).ok_or_else(|| {
+        UpdateError::NotARelease(format!("the repository {REPOSITORY} is not on GitHub"))
+    })?;
     let latest: Latest = AGENT
         .get(&url)
         .header("Accept", "application/vnd.github+json")
         .call()
         .and_then(|mut response| response.body_mut().read_json())
-        .map_err(|error| format!("cannot reach GitHub: {error}"))?;
+        .map_err(|error| match error {
+            ureq::Error::Json(error) => {
+                UpdateError::NotARelease(format!("GitHub's answer is not a release: {error}"))
+            }
+            error => UpdateError::Network {
+                what: "the latest release".to_owned(),
+                reason: error.to_string(),
+            },
+        })?;
     newer_than(CURRENT_VERSION, latest)
 }
 
@@ -100,20 +126,26 @@ fn latest_release_api(repository: &str) -> Option<String> {
         .then(|| format!("https://api.github.com/repos/{owner}/{repo}/releases/latest"))
 }
 
-fn newer_than(current: &str, latest: Latest) -> Result<Option<Release>, String> {
+fn newer_than(current: &str, latest: Latest) -> Result<Option<Release>, UpdateError> {
     let bare = latest
         .tag_name
         .strip_prefix('v')
         .unwrap_or(&latest.tag_name);
-    let version = Version::parse(bare)
-        .map_err(|_| format!("the release tag {:?} is not a version", latest.tag_name))?;
+    let version = Version::parse(bare).map_err(|_| {
+        UpdateError::NotARelease(format!(
+            "the release tag {:?} is not a version",
+            latest.tag_name
+        ))
+    })?;
     if !latest.html_url.starts_with(&format!("{}/", releases_url())) {
-        return Err(format!(
+        return Err(UpdateError::NotARelease(format!(
             "the release page {:?} is not in this repository",
             latest.html_url
-        ));
+        )));
     }
-    let current = Version::parse(current).map_err(|error| error.to_string())?;
+    let current = Version::parse(current).map_err(|error| {
+        UpdateError::NotARelease(format!("the running version {current:?}: {error}"))
+    })?;
     Ok((version > current).then(|| Release {
         version,
         url: latest.html_url,
@@ -189,12 +221,18 @@ mod tests {
 
     #[test]
     fn odd_tags_and_foreign_pages_are_refused() {
-        assert!(newer_than("0.2.0", latest("nightly")).is_err());
+        assert!(matches!(
+            newer_than("0.2.0", latest("nightly")),
+            Err(UpdateError::NotARelease(_))
+        ));
         let elsewhere = Latest {
             tag_name: "v9.0.0".into(),
             html_url: "https://example.com/releases/tag/v9.0.0".into(),
         };
-        assert!(newer_than("0.2.0", elsewhere).is_err());
+        assert!(matches!(
+            newer_than("0.2.0", elsewhere),
+            Err(UpdateError::NotARelease(_))
+        ));
     }
 
     #[test]
@@ -216,6 +254,20 @@ mod tests {
         if let Some(release) = check_blocking().unwrap() {
             assert!(release.url.starts_with(REPOSITORY));
         }
+    }
+
+    #[tokio::test]
+    async fn a_panic_is_told_as_a_bug_not_a_cancel() {
+        let panicked = off_the_runtime::<()>(|| panic!("boom")).await;
+        assert_eq!(
+            panicked,
+            Err(UpdateError::Interrupted("Kirie hit a bug: boom".to_owned()))
+        );
+        let formatted = off_the_runtime::<()>(|| panic!("{}", 42)).await;
+        assert_eq!(
+            formatted,
+            Err(UpdateError::Interrupted("Kirie hit a bug: 42".to_owned()))
+        );
     }
 
     #[test]

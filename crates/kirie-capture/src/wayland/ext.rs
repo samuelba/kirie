@@ -14,10 +14,8 @@ use wayland_protocols::ext::image_copy_capture::v1::client::{
     ext_image_copy_capture_session_v1::{self, ExtImageCopyCaptureSessionV1},
 };
 
-use super::shm::ShmBuffer;
-use super::{Pending, State, wait};
+use super::{FrameError, Pending, State, bind, wait};
 use crate::geometry::Transform;
-use crate::pixels::ShmFormat;
 use crate::{CaptureError, Cursor};
 
 pub(super) fn capture(
@@ -28,9 +26,7 @@ pub(super) fn capture(
     queue: &mut EventQueue<State>,
     cursor: Cursor,
 ) -> Result<(), CaptureError> {
-    let manager: ExtOutputImageCaptureSourceManagerV1 = list
-        .bind(handle, 1..=1, ())
-        .map_err(|error| CaptureError::Protocol(format!("{error}")))?;
+    let manager: ExtOutputImageCaptureSourceManagerV1 = bind(list, handle, 1..=1, ())?;
     let sources = state
         .outputs
         .iter()
@@ -52,9 +48,7 @@ pub(super) fn copy(
     cursor: Cursor,
     sources: Vec<ExtImageCaptureSourceV1>,
 ) -> Result<(), CaptureError> {
-    let manager: ExtImageCopyCaptureManagerV1 = list
-        .bind(handle, 1..=1, ())
-        .map_err(|error| CaptureError::Protocol(format!("{error}")))?;
+    let manager: ExtImageCopyCaptureManagerV1 = bind(list, handle, 1..=1, ())?;
     let options = match cursor {
         Cursor::Hidden => ext_image_copy_capture_manager_v1::Options::empty(),
         Cursor::Shown => ext_image_copy_capture_manager_v1::Options::PaintCursors,
@@ -76,9 +70,7 @@ pub(super) fn copy(
         source.destroy();
     }
     manager.destroy();
-    queue
-        .flush()
-        .map_err(|error| CaptureError::Protocol(error.to_string()))?;
+    queue.flush()?;
     copied
 }
 
@@ -92,25 +84,13 @@ fn start_and_wait(
     wait(state, queue, |pending| {
         pending.constraints_done || pending.finished.is_some()
     })?;
-    for (index, (session, _)) in sessions.iter().enumerate() {
-        let pending = &mut state.pending[index];
-        if pending.finished.is_some() {
-            continue;
+    for (index, (pending, (session, _))) in state.pending.iter_mut().zip(sessions).enumerate() {
+        if let Some(buffer) = pending.allocate(shm, handle) {
+            let frame = session.create_frame(handle, index);
+            frame.attach_buffer(buffer);
+            frame.damage_buffer(0, 0, i32::MAX, i32::MAX);
+            frame.capture();
         }
-        let (width, height) = pending
-            .size
-            .ok_or_else(|| CaptureError::Protocol("no buffer size".into()))?;
-        let format = ShmFormat::pick(pending.shm_formats.iter().copied())
-            .ok_or_else(|| CaptureError::Protocol("no 32-bit shm format offered".into()))?;
-        let stride = width
-            .checked_mul(4)
-            .ok_or_else(|| CaptureError::Protocol(format!("a {width} pixel wide buffer")))?;
-        let buffer = ShmBuffer::new(shm, handle, width, height, stride, format)?;
-        let frame = session.create_frame(handle, index);
-        frame.attach_buffer(&buffer.buffer);
-        frame.damage_buffer(0, 0, i32::MAX, i32::MAX);
-        frame.capture();
-        pending.buffer = Some(buffer);
     }
     wait(state, queue, |pending| pending.finished.is_some())
 }
@@ -136,9 +116,7 @@ impl Dispatch<ExtImageCopyCaptureSessionV1, usize> for State {
             }
             ext_image_copy_capture_session_v1::Event::Done => pending.constraints_done = true,
             ext_image_copy_capture_session_v1::Event::Stopped => {
-                pending
-                    .finished
-                    .get_or_insert(Err("the compositor stopped the capture".into()));
+                pending.finished.get_or_insert(Err(FrameError::Stopped));
             }
             _ => {}
         }
@@ -168,14 +146,14 @@ impl Dispatch<ExtImageCopyCaptureFrameV1, usize> for State {
             ext_image_copy_capture_frame_v1::Event::Failed { reason } => {
                 let reason = match reason {
                     WEnum::Value(ext_image_copy_capture_frame_v1::FailureReason::Stopped) => {
-                        "the screen went away"
+                        FrameError::Gone
                     }
                     WEnum::Value(
                         ext_image_copy_capture_frame_v1::FailureReason::BufferConstraints,
-                    ) => "the buffer no longer fits",
-                    _ => "the compositor refused",
+                    ) => FrameError::BufferConstraints,
+                    _ => FrameError::Refused,
                 };
-                pending.finished = Some(Err(reason.into()));
+                pending.finished = Some(Err(reason));
                 frame.destroy();
             }
             _ => {}

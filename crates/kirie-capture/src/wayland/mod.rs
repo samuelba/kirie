@@ -12,14 +12,16 @@ mod wlr;
 pub use plasma::{Plasma, windows as plasma_windows};
 pub use toplevels::{Toplevels, toplevels};
 
+use std::ops::RangeInclusive;
+
 use wayland_client::globals::{GlobalList, GlobalListContents, registry_queue_init};
-use wayland_client::protocol::{wl_output, wl_registry, wl_shm::WlShm};
-use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, WEnum, delegate_noop};
+use wayland_client::protocol::{wl_buffer::WlBuffer, wl_output, wl_registry, wl_shm::WlShm};
+use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop};
 use wayland_protocols::xdg::xdg_output::zv1::client::{zxdg_output_manager_v1, zxdg_output_v1};
 
 use crate::geometry::{Frame, Output, Rect, Transform};
-use crate::pixels::{View, to_rgba};
-use crate::{CaptureError, Cursor};
+use crate::pixels::{PixelError, ShmFormat, View, to_rgba};
+use crate::{Backend, Capture, CaptureError, Cursor};
 
 pub(crate) const EXT_SOURCES: &str = "ext_output_image_capture_source_manager_v1";
 pub(crate) const EXT_COPY: &str = "ext_image_copy_capture_manager_v1";
@@ -87,13 +89,48 @@ impl OutputState {
 pub(crate) struct Pending {
     shm_formats: Vec<u32>,
     size: Option<(u32, u32)>,
-    /// The stride wlr-screencopy asks for, per shm format.
+    /// The stride wlr-screencopy asks for, per shm format; other buffers pack rows tightly.
     strides: Vec<(u32, u32)>,
     constraints_done: bool,
     buffer: Option<shm::ShmBuffer>,
     y_invert: bool,
     transform: Option<Transform>,
-    finished: Option<Result<(), String>>,
+    finished: Option<Result<(), FrameError>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Layout {
+    width: u32,
+    height: u32,
+    stride: u32,
+    format: ShmFormat,
+}
+
+/// Why the compositor's copy of one screen or window cannot be used.
+#[derive(Debug, thiserror::Error)]
+pub enum FrameError {
+    #[error("the compositor stopped the capture")]
+    Stopped,
+    #[error("the screen went away")]
+    Gone,
+    #[error("the buffer no longer fits")]
+    BufferConstraints,
+    #[error("the compositor refused")]
+    Refused,
+    #[error("no answer")]
+    Unanswered,
+    #[error("no buffer size")]
+    NoSize,
+    #[error("no 32-bit shm format offered")]
+    NoFormat,
+    #[error("no buffer")]
+    NoBuffer,
+    #[error("a {width}×{height} buffer is too big")]
+    TooBig { width: u32, height: u32 },
+    #[error(transparent)]
+    Pixels(#[from] PixelError),
+    #[error("cannot read the buffer: {0}")]
+    Io(#[from] std::io::Error),
 }
 
 #[derive(Debug, Default)]
@@ -137,18 +174,19 @@ pub enum Protocol {
     WlrScreencopy,
 }
 
-/// The screens and where they sit, without capturing them.
-pub fn outputs() -> Result<Vec<Output>, CaptureError> {
+/// The compositor's globals and its screens with where they sit, without capturing them.
+pub fn outputs() -> Result<(Globals, Vec<Output>), CaptureError> {
     let connection = Connection::connect_to_env()?;
     let (list, mut queue) = registry_queue_init::<State>(&connection)?;
     let mut state = State::default();
     let handle = queue.handle();
     bind_outputs(&list, &handle, &mut state, &mut queue)?;
-    Ok(state.outputs.iter().map(OutputState::output).collect())
+    let outputs = state.outputs.iter().map(OutputState::output).collect();
+    Ok((describe(&list), outputs))
 }
 
 /// Captures every screen with the best protocol the compositor offers.
-pub fn capture(cursor: Cursor) -> Result<(Protocol, Vec<Frame>), CaptureError> {
+pub fn capture(cursor: Cursor) -> Result<Capture, CaptureError> {
     let connection = Connection::connect_to_env()?;
     let (list, mut queue) = registry_queue_init::<State>(&connection)?;
     let globals = describe(&list);
@@ -162,9 +200,7 @@ pub fn capture(cursor: Cursor) -> Result<(Protocol, Vec<Frame>), CaptureError> {
     let mut state = State::default();
     let handle = queue.handle();
     bind_outputs(&list, &handle, &mut state, &mut queue)?;
-    let shm: WlShm = list
-        .bind(&handle, 1..=1, ())
-        .map_err(|error| CaptureError::Protocol(format!("no wl_shm: {error}")))?;
+    let shm: WlShm = bind(&list, &handle, 1..=1, ())?;
     match protocol {
         Protocol::ExtImageCopyCapture => {
             ext::capture(&list, &shm, &handle, &mut state, &mut queue, cursor)?;
@@ -173,7 +209,30 @@ pub fn capture(cursor: Cursor) -> Result<(Protocol, Vec<Frame>), CaptureError> {
             wlr::capture(&list, &shm, &handle, &mut state, &mut queue, cursor)?;
         }
     }
-    Ok((protocol, frames(&state)?))
+    Ok(Capture {
+        backend: Backend::Wayland(protocol),
+        frames: frames(&mut state)?,
+        layer_shell: globals.layer_shell,
+    })
+}
+
+/// Binds the global `I`, naming it if the compositor has none in `versions`.
+pub(crate) fn bind<I, U>(
+    list: &GlobalList,
+    handle: &QueueHandle<State>,
+    versions: RangeInclusive<u32>,
+    udata: U,
+) -> Result<I, CaptureError>
+where
+    I: Proxy + 'static,
+    U: Send + Sync + 'static,
+    State: Dispatch<I, U>,
+{
+    list.bind(handle, versions, udata)
+        .map_err(|source| CaptureError::Bind {
+            interface: I::interface().name,
+            source,
+        })
 }
 
 fn bind_outputs(
@@ -244,17 +303,13 @@ fn wait_until(
         if done(state) {
             return Ok(());
         }
-        queue
-            .flush()
-            .map_err(|error| CaptureError::Protocol(error.to_string()))?;
+        queue.flush()?;
         let Some(guard) = queue.prepare_read() else {
             continue;
         };
         let left = deadline.saturating_duration_since(std::time::Instant::now());
         if left.is_zero() {
-            return Err(CaptureError::Failed(
-                "the compositor did not answer in time".into(),
-            ));
+            return Err(CaptureError::Timeout);
         }
         let timeout = rustix::event::Timespec {
             tv_sec: i64::try_from(left.as_secs()).unwrap_or(i64::MAX),
@@ -268,49 +323,103 @@ fn wait_until(
         let ready = rustix::event::poll(&mut fds, Some(&timeout))
             .map_err(|error| CaptureError::Io(error.into()))?;
         if ready > 0 {
-            guard
-                .read()
-                .map_err(|error| CaptureError::Protocol(error.to_string()))?;
+            guard.read()?;
         }
     }
 }
 
-fn frames(state: &State) -> Result<Vec<Frame>, CaptureError> {
+fn frames(state: &mut State) -> Result<Vec<Frame>, CaptureError> {
+    let pending = std::mem::take(&mut state.pending);
     state
         .outputs
         .iter()
-        .zip(&state.pending)
+        .zip(pending)
         .map(|(output, pending)| {
-            let image = pending
-                .image()
-                .map_err(|reason| CaptureError::Failed(format!("{}: {reason}", output.name)))?;
             let transform = pending.transform.unwrap_or(output.transform);
+            let image = pending.image().map_err(|reason| CaptureError::Frame {
+                output: output.name.clone(),
+                reason,
+            })?;
             Ok(Frame {
                 output: output.output(),
-                image: transform.apply(&image),
+                image: transform.apply(image),
             })
         })
         .collect()
 }
 
 impl Pending {
+    /// Makes the buffer the compositor described, unless it already answered. A buffer that
+    /// cannot be made ends this capture with the reason.
+    fn allocate(&mut self, shm: &WlShm, handle: &QueueHandle<State>) -> Option<&WlBuffer> {
+        if self.finished.is_some() {
+            return None;
+        }
+        match self.new_buffer(shm, handle) {
+            Ok(buffer) => Some(&self.buffer.insert(buffer).buffer),
+            Err(reason) => {
+                self.finished = Some(Err(reason));
+                None
+            }
+        }
+    }
+
+    fn new_buffer(
+        &self,
+        shm: &WlShm,
+        handle: &QueueHandle<State>,
+    ) -> Result<shm::ShmBuffer, FrameError> {
+        let Layout {
+            width,
+            height,
+            stride,
+            format,
+        } = self.layout()?;
+        shm::ShmBuffer::new(shm, handle, width, height, stride, format)
+    }
+
+    /// The buffer to make: the size the compositor named, the best format it offered, and the
+    /// stride it asked for, else rows packed tightly.
+    fn layout(&self) -> Result<Layout, FrameError> {
+        let (width, height) = self.size.ok_or(FrameError::NoSize)?;
+        let format =
+            ShmFormat::pick(self.shm_formats.iter().copied()).ok_or(FrameError::NoFormat)?;
+        let asked = self
+            .strides
+            .iter()
+            .find(|(offered, _)| *offered == format.to_wayland());
+        let stride = match asked {
+            Some(&(_, stride)) => stride,
+            None => width
+                .checked_mul(4)
+                .ok_or(FrameError::TooBig { width, height })?,
+        };
+        Ok(Layout {
+            width,
+            height,
+            stride,
+            format,
+        })
+    }
+
     /// The copied pixels, as the compositor laid them out in the buffer.
-    fn image(&self) -> Result<image::RgbaImage, String> {
+    fn image(self) -> Result<image::RgbaImage, FrameError> {
+        let y_invert = self.y_invert;
         self.read(|buffer, bytes| {
-            to_rgba(
+            Ok(to_rgba(
                 buffer.format,
                 buffer.width,
                 buffer.height,
                 buffer.stride,
                 bytes,
-                self.y_invert,
-            )
-            .map_err(|error| error.to_string())
+                y_invert,
+            )?)
         })
     }
 
     /// Looks at the copied pixels in place, for when only a few of them matter.
-    fn view<T>(&self, look: impl FnOnce(&View) -> T) -> Result<T, String> {
+    fn view<T>(self, look: impl FnOnce(&View) -> T) -> Result<T, FrameError> {
+        let y_invert = self.y_invert;
         self.read(|buffer, bytes| {
             let view = View::new(
                 buffer.format,
@@ -318,25 +427,20 @@ impl Pending {
                 buffer.height,
                 buffer.stride,
                 bytes,
-                self.y_invert,
-            )
-            .map_err(|error| error.to_string())?;
+                y_invert,
+            )?;
             Ok(look(&view))
         })
     }
 
     fn read<T>(
-        &self,
-        convert: impl FnOnce(&shm::ShmBuffer, &[u8]) -> Result<T, String>,
-    ) -> Result<T, String> {
-        match &self.finished {
-            Some(Ok(())) => {}
-            Some(Err(reason)) => return Err(reason.clone()),
-            None => return Err("no answer".into()),
-        }
-        let buffer = self.buffer.as_ref().ok_or("no buffer")?;
-        let bytes = buffer.read().map_err(|error| error.to_string())?;
-        convert(buffer, &bytes)
+        self,
+        convert: impl FnOnce(&shm::ShmBuffer, &[u8]) -> Result<T, FrameError>,
+    ) -> Result<T, FrameError> {
+        self.finished.ok_or(FrameError::Unanswered)??;
+        let buffer = self.buffer.ok_or(FrameError::NoBuffer)?;
+        let bytes = buffer.read()?;
+        convert(&buffer, &bytes)
     }
 }
 
@@ -437,6 +541,46 @@ mod tests {
             ..OutputState::default()
         };
         assert_eq!(rotated.output().logical, Rect::new(0, 0, 1080, 1920));
+    }
+
+    #[test]
+    fn buffers_use_the_asked_stride_else_packed_rows() {
+        let xrgb = ShmFormat::Xrgb8888.to_wayland();
+        let mut pending = Pending {
+            size: Some((640, 480)),
+            shm_formats: vec![xrgb],
+            ..Pending::default()
+        };
+        assert_eq!(pending.layout().unwrap().stride, 2560);
+        pending.strides.push((xrgb, 2816));
+        assert_eq!(
+            pending.layout().unwrap(),
+            Layout {
+                width: 640,
+                height: 480,
+                stride: 2816,
+                format: ShmFormat::Xrgb8888,
+            }
+        );
+        pending.shm_formats.clear();
+        assert!(matches!(pending.layout(), Err(FrameError::NoFormat)));
+        assert!(matches!(
+            Pending::default().layout(),
+            Err(FrameError::NoSize)
+        ));
+    }
+
+    #[test]
+    fn a_frame_keeps_why_it_failed() {
+        let refused = Pending {
+            finished: Some(Err(FrameError::Refused)),
+            ..Pending::default()
+        };
+        assert!(matches!(refused.image(), Err(FrameError::Refused)));
+        assert!(matches!(
+            Pending::default().image(),
+            Err(FrameError::Unanswered)
+        ));
     }
 
     #[test]
