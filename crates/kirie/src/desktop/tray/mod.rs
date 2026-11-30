@@ -180,7 +180,10 @@ fn look_for_release(found: UnboundedSender<Option<Version>>) {
             Ok(release) => {
                 let _ = found.unbounded_send(release.map(|release| release.version));
             }
-            Err(error) => tracing::debug!(%error, "cannot check for a newer release"),
+            Err(error @ kirie_update::UpdateError::Network { .. }) => {
+                tracing::debug!(%error, "cannot check for a newer release");
+            }
+            Err(error) => tracing::warn!(%error, "cannot check for a newer release"),
         }
     });
 }

@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 use semver::Version;
 
 use crate::verify::Sums;
-use crate::{AGENT, off_the_runtime, releases_url};
+use crate::{AGENT, UpdateError, off_the_runtime, releases_url};
 
 /// Downloads larger than this are refused.
 const MAX_DOWNLOAD: u64 = 16 * 1024 * 1024;
@@ -27,7 +27,10 @@ pub struct Installed {
 
 /// Downloads `install.sh` from the release and runs it for that version. `extension` is the
 /// GNOME Shell extension's folder, watched for whether the update changed its code.
-pub async fn install(version: Version, extension: Option<PathBuf>) -> Result<Installed, String> {
+pub async fn install(
+    version: Version,
+    extension: Option<PathBuf>,
+) -> Result<Installed, UpdateError> {
     off_the_runtime(move || install_blocking(&version, extension.as_deref(), false)).await
 }
 
@@ -37,11 +40,13 @@ pub fn install_blocking(
     version: &Version,
     extension: Option<&Path>,
     shown: bool,
-) -> Result<Installed, String> {
+) -> Result<Installed, UpdateError> {
     let base = format!("{}/download/v{version}", releases_url());
     let download = |name: &str| fetch(&format!("{base}/{name}"), name);
-    let text =
-        |name: &str| String::from_utf8(download(name)?).map_err(|_| format!("{name} is not text"));
+    let text = |name: &str| {
+        String::from_utf8(download(name)?)
+            .map_err(|_| UpdateError::Unsigned(format!("{name} is not text")))
+    };
     let sums = Sums::verified(&text(SUMS)?, &text(&format!("{SUMS}.minisig"))?, version)?;
     let installer = download(INSTALLER)?;
     sums.check(INSTALLER, &installer)?;
@@ -61,20 +66,20 @@ pub fn install_blocking(
         .stdout(output())
         .stderr(output())
         .spawn()
-        .map_err(|error| format!("cannot run sh: {error}"))?;
+        .map_err(|error| UpdateError::Installer(format!("cannot run sh: {error}")))?;
+    let cannot_run = |error| UpdateError::Installer(format!("cannot run the installer: {error}"));
     if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(&installer)
-            .map_err(|error| format!("cannot run the installer: {error}"))?;
+        stdin.write_all(&installer).map_err(cannot_run)?;
     }
-    let output = child
-        .wait_with_output()
-        .map_err(|error| format!("cannot run the installer: {error}"))?;
+    let output = child.wait_with_output().map_err(cannot_run)?;
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     tracing::info!(%stdout, %stderr, status = %output.status, "ran install.sh");
     if !output.status.success() {
-        return Err(failure_reason(&stderr, output.status));
+        return Err(UpdateError::Installer(failure_reason(
+            &stderr,
+            output.status,
+        )));
     }
     let after = extension.and_then(extension_code);
     Ok(Installed {
@@ -96,35 +101,42 @@ fn installer_command(version: &Version, tarball: &str) -> Command {
     command
 }
 
-fn fetch(url: &str, name: &str) -> Result<Vec<u8>, String> {
+fn fetch(url: &str, name: &str) -> Result<Vec<u8>, UpdateError> {
     let response = AGENT
         .get(url)
         .call()
-        .map_err(|error| format!("cannot download {name}: {error}"))?;
+        .map_err(|error| network(name, &error))?;
     read_capped(response.into_body().into_reader(), name)
 }
 
 /// All of `reader`, or an error when it holds more than [`MAX_DOWNLOAD`] bytes.
-fn read_capped(reader: impl std::io::Read, name: &str) -> Result<Vec<u8>, String> {
+fn read_capped(reader: impl std::io::Read, name: &str) -> Result<Vec<u8>, UpdateError> {
     let mut body = Vec::new();
     reader
         .take(MAX_DOWNLOAD + 1)
         .read_to_end(&mut body)
-        .map_err(|error| format!("cannot download {name}: {error}"))?;
+        .map_err(|error| network(name, &error))?;
     if u64::try_from(body.len()).map_or(true, |length| length > MAX_DOWNLOAD) {
-        return Err(format!(
-            "{name} is larger than {} MB",
-            MAX_DOWNLOAD / 1024 / 1024
-        ));
+        return Err(UpdateError::TooLarge {
+            name: name.to_owned(),
+            limit_mb: MAX_DOWNLOAD / 1024 / 1024,
+        });
     }
     Ok(body)
 }
 
+fn network(name: &str, error: &dyn std::fmt::Display) -> UpdateError {
+    UpdateError::Network {
+        what: name.to_owned(),
+        reason: error.to_string(),
+    }
+}
+
 /// The tarball `install.sh` downloads for this machine.
-fn tarball(version: &Version) -> Result<String, String> {
+fn tarball(version: &Version) -> Result<String, UpdateError> {
     match std::env::consts::ARCH {
         arch @ ("x86_64" | "aarch64") => Ok(format!("kirie-{version}-{arch}-linux.tar.gz")),
-        other => Err(format!("there is no Kirie build for {other}")),
+        other => Err(UpdateError::NoBuild(other.to_owned())),
     }
 }
 
@@ -225,7 +237,8 @@ mod tests {
         let whole = read_capped(bytes(MAX_DOWNLOAD), "install.sh").unwrap();
         assert_eq!(whole.len(), usize::try_from(MAX_DOWNLOAD).unwrap());
         let error = read_capped(bytes(MAX_DOWNLOAD + 1), "install.sh").unwrap_err();
-        assert_eq!(error, "install.sh is larger than 16 MB");
+        assert_eq!(error.to_string(), "install.sh is larger than 16 MB");
+        assert!(error.is_refused());
     }
 
     #[test]
