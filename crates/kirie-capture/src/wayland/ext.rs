@@ -14,10 +14,8 @@ use wayland_protocols::ext::image_copy_capture::v1::client::{
     ext_image_copy_capture_session_v1::{self, ExtImageCopyCaptureSessionV1},
 };
 
-use super::shm::ShmBuffer;
 use super::{FrameError, Pending, State, bind, wait};
 use crate::geometry::Transform;
-use crate::pixels::ShmFormat;
 use crate::{CaptureError, Cursor};
 
 pub(super) fn capture(
@@ -86,37 +84,15 @@ fn start_and_wait(
     wait(state, queue, |pending| {
         pending.constraints_done || pending.finished.is_some()
     })?;
-    for (index, (session, _)) in sessions.iter().enumerate() {
-        let pending = &mut state.pending[index];
-        if pending.finished.is_some() {
-            continue;
-        }
-        match allocate(shm, handle, pending) {
-            Ok(buffer) => {
-                let frame = session.create_frame(handle, index);
-                frame.attach_buffer(&buffer.buffer);
-                frame.damage_buffer(0, 0, i32::MAX, i32::MAX);
-                frame.capture();
-                pending.buffer = Some(buffer);
-            }
-            Err(reason) => pending.finished = Some(Err(reason)),
+    for (index, (pending, (session, _))) in state.pending.iter_mut().zip(sessions).enumerate() {
+        if let Some(buffer) = pending.allocate(shm, handle) {
+            let frame = session.create_frame(handle, index);
+            frame.attach_buffer(buffer);
+            frame.damage_buffer(0, 0, i32::MAX, i32::MAX);
+            frame.capture();
         }
     }
     wait(state, queue, |pending| pending.finished.is_some())
-}
-
-fn allocate(
-    shm: &WlShm,
-    handle: &QueueHandle<State>,
-    pending: &Pending,
-) -> Result<ShmBuffer, FrameError> {
-    let (width, height) = pending.size.ok_or(FrameError::NoSize)?;
-    let format =
-        ShmFormat::pick(pending.shm_formats.iter().copied()).ok_or(FrameError::NoFormat)?;
-    let stride = width
-        .checked_mul(4)
-        .ok_or(FrameError::TooBig { width, height })?;
-    ShmBuffer::new(shm, handle, width, height, stride, format)
 }
 
 impl Dispatch<ExtImageCopyCaptureSessionV1, usize> for State {
