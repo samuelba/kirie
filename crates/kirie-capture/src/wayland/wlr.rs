@@ -9,7 +9,7 @@ use wayland_protocols_wlr::screencopy::v1::client::{
 };
 
 use super::shm::ShmBuffer;
-use super::{Pending, State, wait};
+use super::{FrameError, Pending, State, bind, wait};
 use crate::pixels::ShmFormat;
 use crate::{CaptureError, Cursor};
 
@@ -24,9 +24,7 @@ pub(super) fn capture(
     queue: &mut EventQueue<State>,
     cursor: Cursor,
 ) -> Result<(), CaptureError> {
-    let manager: ZwlrScreencopyManagerV1 = list
-        .bind(handle, 1..=BUFFER_DONE, ())
-        .map_err(|error| CaptureError::Protocol(format!("{error}")))?;
+    let manager: ZwlrScreencopyManagerV1 = bind(list, handle, 1..=BUFFER_DONE, ())?;
     let overlay_cursor = i32::from(cursor == crate::Cursor::Shown);
     let mut frames = Vec::new();
     for (index, wl) in state
@@ -46,20 +44,13 @@ pub(super) fn capture(
         if pending.finished.is_some() {
             continue;
         }
-        let (width, height) = pending
-            .size
-            .ok_or_else(|| CaptureError::Protocol("no buffer size".into()))?;
-        let format = ShmFormat::pick(pending.shm_formats.iter().copied())
-            .ok_or_else(|| CaptureError::Protocol("no 32-bit shm format offered".into()))?;
-        let stride = pending
-            .strides
-            .iter()
-            .find(|(offered, _)| *offered == format.to_wayland())
-            .map(|(_, stride)| *stride)
-            .ok_or_else(|| CaptureError::Protocol("no stride for the buffer format".into()))?;
-        let buffer = ShmBuffer::new(shm, handle, width, height, stride, format)?;
-        frame.copy(&buffer.buffer);
-        pending.buffer = Some(buffer);
+        match allocate(shm, handle, pending) {
+            Ok(buffer) => {
+                frame.copy(&buffer.buffer);
+                pending.buffer = Some(buffer);
+            }
+            Err(reason) => pending.finished = Some(Err(reason)),
+        }
     }
     wait(state, queue, |pending| pending.finished.is_some())?;
 
@@ -67,10 +58,25 @@ pub(super) fn capture(
         frame.destroy();
     }
     manager.destroy();
-    queue
-        .flush()
-        .map_err(|error| CaptureError::Protocol(error.to_string()))?;
+    queue.flush()?;
     Ok(())
+}
+
+fn allocate(
+    shm: &WlShm,
+    handle: &QueueHandle<State>,
+    pending: &Pending,
+) -> Result<ShmBuffer, FrameError> {
+    let (width, height) = pending.size.ok_or(FrameError::NoSize)?;
+    let format =
+        ShmFormat::pick(pending.shm_formats.iter().copied()).ok_or(FrameError::NoFormat)?;
+    let stride = pending
+        .strides
+        .iter()
+        .find(|(offered, _)| *offered == format.to_wayland())
+        .map(|(_, stride)| *stride)
+        .ok_or(FrameError::NoStride)?;
+    ShmBuffer::new(shm, handle, width, height, stride, format)
 }
 
 /// Whether the compositor said all it will about a frame's buffer, or that the frame is over.
@@ -119,7 +125,7 @@ impl Dispatch<ZwlrScreencopyFrameV1, usize> for State {
             } => pending.y_invert = flags.contains(zwlr_screencopy_frame_v1::Flags::YInvert),
             zwlr_screencopy_frame_v1::Event::Ready { .. } => pending.finished = Some(Ok(())),
             zwlr_screencopy_frame_v1::Event::Failed => {
-                pending.finished = Some(Err("the compositor refused".into()));
+                pending.finished = Some(Err(FrameError::Refused));
             }
             _ => {}
         }

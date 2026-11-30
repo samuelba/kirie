@@ -99,8 +99,8 @@ pub fn windows() -> Result<Plasma, CaptureError> {
     state.give_up = Some(std::time::Instant::now() + DESCRIBING_TIMEOUT);
     match wait_until(&mut state, &mut queue, |state| state.plasma.complete()) {
         Ok(()) => {}
-        Err(CaptureError::Failed(reason)) => {
-            tracing::debug!(%reason, "KWin left windows undescribed; taking those it described");
+        Err(CaptureError::Timeout) => {
+            tracing::debug!("KWin left windows undescribed; taking those it described");
         }
         Err(error) => return Err(error),
     }

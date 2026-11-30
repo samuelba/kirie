@@ -23,16 +23,33 @@ trait Shell {
     fn windows(&self) -> zbus::Result<Vec<(String, i32, i32, i32, i32)>>;
 }
 
+/// Why the extension could not answer.
+#[derive(Debug, thiserror::Error)]
+pub enum ShellError {
+    #[error(transparent)]
+    Bus(#[from] zbus::Error),
+    #[error("unexpected picture {0}")]
+    Unexpected(String),
+    #[error("{path}: {source}")]
+    Image {
+        path: String,
+        source: image::ImageError,
+    },
+    #[error("decoding panicked")]
+    Panicked,
+    #[error("the strips of monitor {0} do not fit")]
+    Strips(u32),
+}
+
 /// The windows on the active workspace, topmost first, from GNOME Shell.
 pub async fn windows() -> Result<Vec<crate::windows::Window>, CaptureError> {
-    let failed = |error: zbus::Error| CaptureError::Shell(error.to_string());
-    let connection = crate::bus::session().await.map_err(failed)?;
+    let connection = crate::bus::session().await.map_err(ShellError::from)?;
     let windows = ShellProxy::new(&connection)
         .await
-        .map_err(failed)?
+        .map_err(ShellError::from)?
         .windows()
         .await
-        .map_err(failed)?;
+        .map_err(ShellError::from)?;
     Ok(windows
         .into_iter()
         .map(|(title, x, y, width, height)| crate::windows::Window {
@@ -44,14 +61,14 @@ pub async fn windows() -> Result<Vec<crate::windows::Window>, CaptureError> {
 
 /// Puts a PNG on the clipboard through GNOME Shell, which keeps it after Kirie exits.
 pub async fn set_clipboard(png: &[u8]) -> Result<(), CaptureError> {
-    let failed = |error: zbus::Error| CaptureError::Shell(error.to_string());
-    let connection = crate::bus::session().await.map_err(failed)?;
+    let connection = crate::bus::session().await.map_err(ShellError::from)?;
     ShellProxy::new(&connection)
         .await
-        .map_err(failed)?
+        .map_err(ShellError::from)?
         .set_clipboard("image/png", png)
         .await
-        .map_err(failed)
+        .map_err(ShellError::from)?;
+    Ok(())
 }
 
 /// Whether this Kirie was started by the extension.
@@ -80,20 +97,19 @@ pub async fn capture(edit: bool, cursor: bool) -> bool {
 
 /// Every screen, captured by GNOME Shell, in the order of its monitor index.
 pub async fn screens(known: &[Output]) -> Result<Vec<Frame>, CaptureError> {
-    let failed = |error: zbus::Error| CaptureError::Shell(error.to_string());
-    let connection = crate::bus::session().await.map_err(failed)?;
+    let connection = crate::bus::session().await.map_err(ShellError::from)?;
     let screens = ShellProxy::new(&connection)
         .await
-        .map_err(failed)?
+        .map_err(ShellError::from)?
         .screens()
         .await
-        .map_err(failed)?;
+        .map_err(ShellError::from)?;
     let folder = shell_folder();
     for (.., path) in &screens {
         // Only the extension's own files: anything else could be a squatter on its bus name
         // pointing at files to read and delete.
         if !is_shell_picture(std::path::Path::new(path), folder.as_deref()) {
-            return Err(CaptureError::Shell(format!("unexpected picture {path}")));
+            return Err(ShellError::Unexpected(path.clone()).into());
         }
     }
     // The extension sends each monitor in strips (older versions: whole); decoding them side by
@@ -104,7 +120,10 @@ pub async fn screens(known: &[Output]) -> Result<Vec<Frame>, CaptureError> {
             .map(|(index, x, y, width, height, path)| {
                 scope.spawn(move || {
                     let image = image::open(path)
-                        .map_err(|error| CaptureError::Shell(format!("{path}: {error}")))
+                        .map_err(|source| ShellError::Image {
+                            path: path.clone(),
+                            source,
+                        })
                         .map(|image| image.to_rgba8());
                     let _ = std::fs::remove_file(path);
                     image.map(|image| (*index, Rect::new(*x, *y, *width, *height), image))
@@ -113,11 +132,7 @@ pub async fn screens(known: &[Output]) -> Result<Vec<Frame>, CaptureError> {
             .collect();
         decoding
             .into_iter()
-            .map(|decoding| {
-                decoding
-                    .join()
-                    .unwrap_or_else(|_| Err(CaptureError::Shell("decoding panicked".into())))
-            })
+            .map(|decoding| decoding.join().unwrap_or(Err(ShellError::Panicked)))
             .collect::<Result<Vec<_>, _>>()
     })?;
     Ok(stitch(pieces)?
@@ -131,9 +146,7 @@ pub async fn screens(known: &[Output]) -> Result<Vec<Frame>, CaptureError> {
 
 /// Joins the strips of each monitor, top to bottom, into one picture of the monitor, keeping
 /// the monitors in the order they first appear.
-fn stitch(
-    pieces: Vec<(u32, Rect, RgbaImage)>,
-) -> Result<Vec<(u32, Rect, RgbaImage)>, CaptureError> {
+fn stitch(pieces: Vec<(u32, Rect, RgbaImage)>) -> Result<Vec<(u32, Rect, RgbaImage)>, ShellError> {
     let mut monitors: Vec<(u32, Vec<(Rect, RgbaImage)>)> = Vec::new();
     for (index, rect, image) in pieces {
         match monitors.iter_mut().find(|(known, _)| *known == index) {
@@ -145,8 +158,7 @@ fn stitch(
         .into_iter()
         .map(|(index, mut strips)| {
             strips.sort_by_key(|(rect, _)| rect.y);
-            let broken =
-                || CaptureError::Shell(format!("the strips of monitor {index} do not fit"));
+            let broken = || ShellError::Strips(index);
             let (first, _) = strips.first().ok_or_else(broken)?;
             let (mut logical, width) = (*first, strips[0].1.width());
             for pair in strips.windows(2) {

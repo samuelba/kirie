@@ -29,22 +29,31 @@ pub enum CaptureError {
     Globals(#[from] wayland_client::globals::GlobalError),
     #[error("the Wayland connection failed: {0}")]
     Dispatch(#[from] wayland_client::DispatchError),
+    #[error("the Wayland connection failed: {0}")]
+    Wayland(#[from] wayland_client::backend::WaylandError),
+    #[error("the compositor offers no usable {interface}: {source}")]
+    Bind {
+        interface: &'static str,
+        source: wayland_client::globals::BindError,
+    },
     #[error("the compositor offers no screen capture protocol Kirie knows")]
     Unsupported,
     #[error("the compositor reports no screens")]
     NoScreens,
-    #[error("unexpected answer from the compositor: {0}")]
-    Protocol(String),
-    #[error("capturing {0}")]
-    Failed(String),
-    #[error("the screenshot portal failed: {0}")]
-    Portal(String),
+    #[error("the compositor did not answer in time")]
+    Timeout,
+    #[error("capturing {output}: {reason}")]
+    Frame {
+        output: String,
+        #[source]
+        reason: wayland::FrameError,
+    },
+    #[error("the desktop portal failed: {0}")]
+    Portal(#[from] portal::PortalError),
     #[error("the GNOME Shell extension failed: {0}")]
-    Shell(String),
+    Shell(#[from] shell::ShellError),
     #[error("the screenshot was canceled")]
     Canceled,
-    #[error(transparent)]
-    Pixels(#[from] pixels::PixelError),
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }

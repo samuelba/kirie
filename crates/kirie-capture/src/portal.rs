@@ -22,6 +22,27 @@ const SLACK: Duration = Duration::from_secs(2);
 /// Numbers each request, so its handle token is unique within the process.
 static REQUESTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+/// Why a portal request failed.
+#[derive(Debug, thiserror::Error)]
+pub enum PortalError {
+    #[error(transparent)]
+    Bus(#[from] zbus::Error),
+    #[error("no name on the session bus")]
+    Nameless,
+    #[error("the portal did not answer")]
+    Unanswered,
+    #[error("no answer within {} seconds", .0.as_secs())]
+    Timeout(Duration),
+    #[error("the portal refused {0}")]
+    Refused(String),
+    #[error("the portal sent no picture")]
+    NoPicture,
+    #[error("cannot read the picture at {0}")]
+    Unreadable(String),
+    #[error("cannot open the picture: {0}")]
+    Image(#[from] image::ImageError),
+}
+
 /// A fresh handle token for a portal request.
 pub fn token() -> String {
     let request = REQUESTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -39,12 +60,11 @@ pub async fn request<B>(
 where
     B: serde::Serialize + zbus::zvariant::DynamicType,
 {
-    let portal = |error: zbus::Error| CaptureError::Portal(error.to_string());
-    let connection = crate::bus::session().await.map_err(portal)?;
+    let connection = crate::bus::session().await.map_err(PortalError::from)?;
     let sender = connection
         .unique_name()
         .map(|name| name.trim_start_matches(':').replace('.', "_"))
-        .ok_or_else(|| CaptureError::Portal("no name on the session bus".into()))?;
+        .ok_or(PortalError::Nameless)?;
     let request_path = format!("{PATH}/request/{sender}/{token}");
     let request = zbus::Proxy::new(
         &connection,
@@ -53,25 +73,26 @@ where
         "org.freedesktop.portal.Request",
     )
     .await
-    .map_err(portal)?;
-    let mut responses = request.receive_signal("Response").await.map_err(portal)?;
+    .map_err(PortalError::from)?;
+    let mut responses = request
+        .receive_signal("Response")
+        .await
+        .map_err(PortalError::from)?;
     zbus::Proxy::new(&connection, DESTINATION, PATH, interface)
         .await
-        .map_err(portal)?
+        .map_err(PortalError::from)?
         .call_method(method, body)
         .await
-        .map_err(portal)?;
+        .map_err(PortalError::from)?;
     let message = futures_util::StreamExt::next(&mut responses)
         .await
-        .ok_or_else(|| CaptureError::Portal("the portal did not answer".into()))?;
-    let (response, results): (u32, HashMap<String, OwnedValue>) = message
-        .body()
-        .deserialize()
-        .map_err(|error| CaptureError::Portal(error.to_string()))?;
+        .ok_or(PortalError::Unanswered)?;
+    let (response, results): (u32, HashMap<String, OwnedValue>) =
+        message.body().deserialize().map_err(PortalError::from)?;
     match response {
         0 => Ok(results),
         1 => Err(CaptureError::Canceled),
-        _ => Err(CaptureError::Portal(format!("the portal refused {method}"))),
+        _ => Err(PortalError::Refused(method.to_owned()).into()),
     }
 }
 
@@ -92,18 +113,15 @@ pub async fn screenshot(interactive: bool) -> Result<RgbaImage, CaptureError> {
         &token,
         &body,
     );
-    let results = tokio::time::timeout(ANSWER, asked).await.map_err(|_| {
-        CaptureError::Portal(format!("no answer within {} seconds", ANSWER.as_secs()))
-    })??;
+    let results = tokio::time::timeout(ANSWER, asked)
+        .await
+        .map_err(|_| PortalError::Timeout(ANSWER))??;
     let uri: String = results
         .get("uri")
         .and_then(|uri| String::try_from(uri.clone()).ok())
-        .ok_or_else(|| CaptureError::Portal("the portal sent no picture".into()))?;
-    let path = file_path(&uri)
-        .ok_or_else(|| CaptureError::Portal(format!("cannot read the picture at {uri}")))?;
-    let image = image::open(&path)
-        .map_err(|error| CaptureError::Portal(error.to_string()))?
-        .to_rgba8();
+        .ok_or(PortalError::NoPicture)?;
+    let path = file_path(&uri).ok_or_else(|| PortalError::Unreadable(uri.clone()))?;
+    let image = image::open(&path).map_err(PortalError::from)?.to_rgba8();
     // The portal saved the picture for us; Kirie keeps its own copy. Only a file made for this
     // request goes: anything else could be a squatter on the portal's bus name pointing at a
     // file to delete.
