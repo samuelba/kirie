@@ -337,7 +337,7 @@ fn frames(state: &mut State) -> Result<Vec<Frame>, CaptureError> {
             })?;
             Ok(Frame {
                 output: output.output(),
-                image: transform.apply(&image),
+                image: transform.apply(image),
             })
         })
         .collect()
