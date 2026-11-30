@@ -59,7 +59,22 @@ async fn off_the_runtime<T: Send + 'static>(
 ) -> Result<T, UpdateError> {
     tokio::task::spawn_blocking(work)
         .await
-        .unwrap_or_else(|_| Err(UpdateError::Interrupted("cancelled".to_owned())))
+        .unwrap_or_else(|error| Err(interrupted(error)))
+}
+
+/// Why the blocking work never returned: a bug made it panic, or the runtime shut down.
+fn interrupted(error: tokio::task::JoinError) -> UpdateError {
+    if !error.is_panic() {
+        return UpdateError::Interrupted("Kirie is shutting down".to_owned());
+    }
+    let panic = error.into_panic();
+    let message = panic
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
+        .unwrap_or("no message");
+    tracing::error!(message, "the update work panicked");
+    UpdateError::Interrupted(format!("Kirie hit a bug: {message}"))
 }
 
 pub fn check_blocking() -> Result<Option<Release>, UpdateError> {
@@ -239,6 +254,20 @@ mod tests {
         if let Some(release) = check_blocking().unwrap() {
             assert!(release.url.starts_with(REPOSITORY));
         }
+    }
+
+    #[tokio::test]
+    async fn a_panic_is_told_as_a_bug_not_a_cancel() {
+        let panicked = off_the_runtime::<()>(|| panic!("boom")).await;
+        assert_eq!(
+            panicked,
+            Err(UpdateError::Interrupted("Kirie hit a bug: boom".to_owned()))
+        );
+        let formatted = off_the_runtime::<()>(|| panic!("{}", 42)).await;
+        assert_eq!(
+            formatted,
+            Err(UpdateError::Interrupted("Kirie hit a bug: 42".to_owned()))
+        );
     }
 
     #[test]
