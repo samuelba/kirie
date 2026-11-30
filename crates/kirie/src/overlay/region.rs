@@ -10,7 +10,7 @@ use crate::annotate::selection::{Hit, Release, Selection};
 const FILE: &str = "region.ron";
 
 /// Picking the region by keys and buttons.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Event {
     /// Moves the region by whole logical pixels.
     Nudge(Vector),

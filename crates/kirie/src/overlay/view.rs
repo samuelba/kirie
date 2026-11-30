@@ -117,16 +117,23 @@ impl Overlay {
             "M to show the magnifier"
         };
         let words = format!("Drag to cut a region  ·  {click}  ·  {magnifier}  ·  Esc to cancel");
-        let mut content = row![text(words).size(13)]
-            .spacing(space::M)
-            .align_y(iced::Alignment::Center);
-        if !self.windows.is_empty() {
-            content = content.push(secondary_button(
-                "Take this screen",
-                self.palette,
-                Message::Region(region::Event::SelectScreen(screen)),
-            ));
-        }
+        let buttons = whole_screens(
+            screen,
+            !self.windows.is_empty(),
+            self.screens.len() > 1 && !self.covers_one_of_many(),
+        );
+        let content = buttons.into_iter().fold(
+            row![text(words).size(13)]
+                .spacing(space::M)
+                .align_y(iced::Alignment::Center),
+            |content, (label, event)| {
+                content.push(secondary_button(
+                    label,
+                    self.palette,
+                    Message::Region(event),
+                ))
+            },
+        );
         let mut card = column![content].spacing(space::XS);
         if self.covers_one_of_many() {
             card = card.push(
@@ -459,6 +466,19 @@ impl Overlay {
     }
 }
 
+/// The buttons in the hint that take whole screens: `screen` where a click takes a window, and
+/// all of them where every screen shows.
+fn whole_screens(
+    screen: usize,
+    clicks_take_windows: bool,
+    every_screen_shows: bool,
+) -> Vec<(&'static str, region::Event)> {
+    let this =
+        clicks_take_windows.then_some(("Take this screen", region::Event::SelectScreen(screen)));
+    let all = every_screen_shows.then_some(("Take all screens", region::Event::SelectAll));
+    this.into_iter().chain(all).collect()
+}
+
 /// A key cap that says Enter does what the button before it does.
 fn enter_key<'a>(palette: kirie_ui::Palette) -> Element<'a, Message> {
     container(text("Enter").size(11).color(palette.muted))
@@ -529,6 +549,26 @@ mod tests {
     use super::*;
 
     const SIZE: Size = Size::new(400.0, 90.0);
+
+    #[test]
+    fn the_hint_offers_this_screen_and_every_screen_when_a_click_cannot() {
+        let labels = |clicks_take_windows, every_screen_shows| {
+            whole_screens(1, clicks_take_windows, every_screen_shows)
+                .into_iter()
+                .map(|(label, _)| label)
+                .collect::<Vec<_>>()
+        };
+        assert!(labels(false, false).is_empty());
+        assert_eq!(labels(true, false), ["Take this screen"]);
+        assert_eq!(labels(false, true), ["Take all screens"]);
+        assert_eq!(
+            whole_screens(1, true, true),
+            [
+                ("Take this screen", region::Event::SelectScreen(1)),
+                ("Take all screens", region::Event::SelectAll),
+            ]
+        );
+    }
 
     fn screens() -> [Rectangle; 2] {
         [
