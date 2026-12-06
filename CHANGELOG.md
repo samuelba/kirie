@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.6.1](https://github.com/samuelba/kirie/compare/v0.6.0...v0.6.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **clipboard:** paste through Xwayland where Wayland has no way ([fe68247](https://github.com/samuelba/kirie/commit/fe682475b334d5e36ec39071045d92c355b94da2))
+* **clipboard:** paste through Xwayland where Wayland has no way ([15e4092](https://github.com/samuelba/kirie/commit/15e40925a694c6138c54b2057b397dbf24268da5))
+
 ## [0.6.0](https://github.com/samuelba/kirie/compare/v0.5.1...v0.6.0) (2026-11-30)
 
 
