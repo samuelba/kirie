@@ -1999,6 +1999,7 @@ dependencies = [
  "winit-common",
  "winit-core",
  "wl-clipboard-rs",
+ "x11rb",
  "xkbcommon",
  "zbus",
 ]
