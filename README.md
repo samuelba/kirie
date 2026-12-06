@@ -1,7 +1,7 @@
 <h1 align="center">Kirie</h1>
 
 <p align="center">
-  <img src="packaging/icons/hicolor/scalable/apps/dev.samuelba.Kirie.svg" width="96" alt="Kirie logo">
+  <img src="docs/logo.svg" width="96" alt="Kirie logo">
 </p>
 
 <p align="center">
