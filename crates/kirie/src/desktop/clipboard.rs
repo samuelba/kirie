@@ -124,14 +124,20 @@ pub fn encode_png(image: &RgbaImage) -> Result<Vec<u8>, String> {
 }
 
 /// What is on the clipboard as the first of `kinds` it is offered as, with that kind, read
-/// through the clipboard protocol of wlroots compositors.
+/// through the clipboard protocol of wlroots compositors; where there is none, as on GNOME,
+/// through Xwayland.
 pub async fn paste(kinds: &'static [&'static str]) -> Result<(String, Vec<u8>), String> {
     tokio::task::spawn_blocking(move || {
         use std::io::Read as _;
-        use wl_clipboard_rs::paste::{ClipboardType, MimeType, Seat, get_contents, get_mime_types};
+        use wl_clipboard_rs::paste::{
+            ClipboardType, Error, MimeType, Seat, get_contents, get_mime_types,
+        };
 
-        let offered = get_mime_types(ClipboardType::Regular, Seat::Unspecified)
-            .map_err(|error| format!("there is nothing to paste ({error})"))?;
+        let offered = match get_mime_types(ClipboardType::Regular, Seat::Unspecified) {
+            Ok(offered) => offered,
+            Err(Error::MissingProtocol { .. }) => return paste_x11(kinds),
+            Err(error) => return Err(format!("there is nothing to paste ({error})")),
+        };
         let kind = kinds
             .iter()
             .find(|kind| offered.contains(**kind))
@@ -150,6 +156,17 @@ pub async fn paste(kinds: &'static [&'static str]) -> Result<(String, Vec<u8>), 
     })
     .await
     .map_err(|error| error.to_string())?
+}
+
+fn paste_x11(kinds: &[&str]) -> Result<(String, Vec<u8>), String> {
+    match super::x11::paste(kinds, MAX_BYTES) {
+        Ok(Some(found)) => Ok(found),
+        Ok(None) => Err("there is no image on the clipboard".to_owned()),
+        Err(error) => {
+            tracing::debug!(%error, "cannot read the clipboard through Xwayland");
+            Err("the clipboard cannot be read yet: click another window, then back".to_owned())
+        }
+    }
 }
 
 /// Offers bytes from stdin on the clipboard as `kind`, one of [`KINDS`], until something else

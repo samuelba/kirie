@@ -23,6 +23,7 @@ kirie-annotate.workspace = true
 kirie-update.workspace = true
 kurbo = "0.11"
 wl-clipboard-rs = "0.9.5"
+x11rb = "0.13"
 ron = "0.12"
 semver = "1"
 serde.workspace = true
