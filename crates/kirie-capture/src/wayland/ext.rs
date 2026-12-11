@@ -14,10 +14,13 @@ use wayland_protocols::ext::image_copy_capture::v1::client::{
     ext_image_copy_capture_session_v1::{self, ExtImageCopyCaptureSessionV1},
 };
 
-use super::{FrameError, Pending, State, bind, wait};
+use super::{FrameError, Pending, State, bind, wait, workspaces};
 use crate::geometry::Transform;
 use crate::{CaptureError, Cursor};
 
+/// Copies every screen. Without the pointer, a screen showing a workspace of its own is copied
+/// from that workspace where the compositor offers it (COSMIC): a screen's copy there is the
+/// frame last shown, which keeps the pointer whenever it was drawn into the frame.
 pub(super) fn capture(
     list: &GlobalList,
     shm: &WlShm,
@@ -26,12 +29,47 @@ pub(super) fn capture(
     queue: &mut EventQueue<State>,
     cursor: Cursor,
 ) -> Result<(), CaptureError> {
+    if cursor == Cursor::Hidden {
+        match workspaces::Sources::new(list, handle, state, queue) {
+            Ok(workspaces) => {
+                let copied =
+                    copy_screens(list, shm, handle, state, queue, cursor, Some(&workspaces));
+                workspaces.close(state);
+                match copied {
+                    Ok(()) if state.pending.iter().all(Pending::copied) => return Ok(()),
+                    Ok(()) => tracing::debug!("a workspace was not copied, copying the screens"),
+                    Err(error) => {
+                        tracing::debug!(%error, "the workspaces were not copied, copying the screens");
+                    }
+                }
+            }
+            Err(CaptureError::Unsupported) => {}
+            Err(error) => tracing::debug!(%error, "cannot tell the workspaces"),
+        }
+    }
+    copy_screens(list, shm, handle, state, queue, cursor, None)
+}
+
+/// Copies every screen, from the workspace it shows where `workspaces` has a source for it.
+fn copy_screens(
+    list: &GlobalList,
+    shm: &WlShm,
+    handle: &QueueHandle<State>,
+    state: &mut State,
+    queue: &mut EventQueue<State>,
+    cursor: Cursor,
+    workspaces: Option<&workspaces::Sources>,
+) -> Result<(), CaptureError> {
     let manager: ExtOutputImageCaptureSourceManagerV1 = bind(list, handle, 1..=1, ())?;
     let sources = state
         .outputs
         .iter()
         .filter_map(|output| output.wl.as_ref())
-        .map(|wl| manager.create_source(wl, handle, ()))
+        .map(|wl| {
+            workspaces
+                .and_then(|workspaces| workspaces.source(state, wl, handle))
+                .unwrap_or_else(|| manager.create_source(wl, handle, ()))
+        })
         .collect();
     let copied = copy(list, shm, handle, state, queue, cursor, sources);
     manager.destroy();

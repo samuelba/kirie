@@ -8,6 +8,7 @@ mod plasma;
 mod shm;
 mod toplevels;
 mod wlr;
+mod workspaces;
 
 pub use plasma::{Plasma, windows as plasma_windows};
 pub use toplevels::{Toplevels, toplevels};
@@ -138,6 +139,7 @@ pub(crate) struct State {
     outputs: Vec<OutputState>,
     pending: Vec<Pending>,
     toplevels: toplevels::Listing,
+    workspaces: workspaces::Listing,
     plasma: plasma::Listing,
     /// A time to give up waiting before `ANSWER_TIMEOUT`, for answers Kirie can do without.
     give_up: Option<std::time::Instant>,
@@ -349,6 +351,11 @@ fn frames(state: &mut State) -> Result<Vec<Frame>, CaptureError> {
 }
 
 impl Pending {
+    /// Whether the compositor copied into the buffer.
+    fn copied(&self) -> bool {
+        matches!(self.finished, Some(Ok(())))
+    }
+
     /// Makes the buffer the compositor described, unless it already answered. A buffer that
     /// cannot be made ends this capture with the reason.
     fn allocate(&mut self, shm: &WlShm, handle: &QueueHandle<State>) -> Option<&WlBuffer> {
