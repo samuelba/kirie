@@ -6,17 +6,13 @@
 
 use wayland_client::globals::{GlobalList, registry_queue_init};
 use wayland_client::protocol::{wl_output::WlOutput, wl_shm::WlShm};
-use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, WEnum, delegate_noop};
+use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, delegate_noop};
 use wayland_protocols::ext::foreign_toplevel_list::v1::client::{
     ext_foreign_toplevel_handle_v1::{self, ExtForeignToplevelHandleV1},
     ext_foreign_toplevel_list_v1::{self, ExtForeignToplevelListV1},
 };
 use wayland_protocols::ext::image_capture_source::v1::client::ext_foreign_toplevel_image_capture_source_manager_v1::ExtForeignToplevelImageCaptureSourceManagerV1;
-use wayland_protocols::ext::workspace::v1::client::{
-    ext_workspace_group_handle_v1::ExtWorkspaceGroupHandleV1,
-    ext_workspace_handle_v1::{self, ExtWorkspaceHandleV1},
-    ext_workspace_manager_v1::{self, ExtWorkspaceManagerV1},
-};
+use wayland_protocols::ext::workspace::v1::client::ext_workspace_manager_v1::ExtWorkspaceManagerV1;
 
 use super::cosmic::toplevel_info::{
     zcosmic_toplevel_handle_v1::{self, ZcosmicToplevelHandleV1},
@@ -48,7 +44,6 @@ pub(crate) struct Toplevel {
 pub(crate) struct Listing {
     handles: Vec<ExtForeignToplevelHandleV1>,
     toplevels: Vec<Toplevel>,
-    workspaces: Vec<(ExtWorkspaceHandleV1, bool)>,
     /// Whether COSMIC has sent everything about the windows asked for.
     described: bool,
 }
@@ -106,13 +101,7 @@ impl Toplevels {
             .iter()
             .map(|output| OutputState::output(output).logical)
             .collect();
-        let active: Vec<bool> = self
-            .state
-            .toplevels
-            .workspaces
-            .iter()
-            .map(|(_, active)| *active)
-            .collect();
+        let active = self.state.workspaces.active();
         let mut visible = arrange(&self.state.toplevels.toplevels, &screens, &active);
         if overlapping(&visible).contains(&true) {
             match self.restack(&visible, frames) {
@@ -278,12 +267,6 @@ impl Listing {
         let index = self.handles.iter().position(|known| known == handle)?;
         self.toplevels.get_mut(index)
     }
-
-    fn workspace(&self, handle: &ExtWorkspaceHandleV1) -> Option<usize> {
-        self.workspaces
-            .iter()
-            .position(|(known, _)| known == handle)
-    }
 }
 
 impl Dispatch<ExtForeignToplevelListV1, ()> for State {
@@ -370,7 +353,7 @@ impl Dispatch<ZcosmicToplevelHandleV1, usize> for State {
                 toplevel.activated = has(zcosmic_toplevel_handle_v1::State::Activated);
             }
             zcosmic_toplevel_handle_v1::Event::ExtWorkspaceEnter { workspace } => {
-                let Some(workspace) = state.toplevels.workspace(&workspace) else {
+                let Some(workspace) = state.workspaces.index(&workspace) else {
                     return;
                 };
                 if let Some(toplevel) = state.toplevels.toplevels.get_mut(*index) {
@@ -378,7 +361,7 @@ impl Dispatch<ZcosmicToplevelHandleV1, usize> for State {
                 }
             }
             zcosmic_toplevel_handle_v1::Event::ExtWorkspaceLeave { workspace } => {
-                let Some(workspace) = state.toplevels.workspace(&workspace) else {
+                let Some(workspace) = state.workspaces.index(&workspace) else {
                     return;
                 };
                 if let Some(toplevel) = state.toplevels.toplevels.get_mut(*index) {
@@ -386,46 +369,6 @@ impl Dispatch<ZcosmicToplevelHandleV1, usize> for State {
                 }
             }
             _ => {}
-        }
-    }
-}
-
-impl Dispatch<ExtWorkspaceManagerV1, ()> for State {
-    fn event(
-        state: &mut Self,
-        _: &ExtWorkspaceManagerV1,
-        event: ext_workspace_manager_v1::Event,
-        (): &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let ext_workspace_manager_v1::Event::Workspace { workspace } = event {
-            state.toplevels.workspaces.push((workspace, false));
-        }
-    }
-
-    wayland_client::event_created_child!(State, ExtWorkspaceManagerV1, [
-        ext_workspace_manager_v1::EVT_WORKSPACE_GROUP_OPCODE => (ExtWorkspaceGroupHandleV1, ()),
-        ext_workspace_manager_v1::EVT_WORKSPACE_OPCODE => (ExtWorkspaceHandleV1, ()),
-    ]);
-}
-
-impl Dispatch<ExtWorkspaceHandleV1, ()> for State {
-    fn event(
-        state: &mut Self,
-        handle: &ExtWorkspaceHandleV1,
-        event: ext_workspace_handle_v1::Event,
-        (): &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let ext_workspace_handle_v1::Event::State {
-            state: WEnum::Value(flags),
-        } = event
-            && let Some(index) = state.toplevels.workspace(handle)
-        {
-            state.toplevels.workspaces[index].1 =
-                flags.contains(ext_workspace_handle_v1::State::Active);
         }
     }
 }
@@ -445,7 +388,6 @@ impl Dispatch<ZcosmicToplevelInfoV1, ()> for State {
     }
 }
 
-delegate_noop!(State: ignore ExtWorkspaceGroupHandleV1);
 delegate_noop!(State: ExtForeignToplevelImageCaptureSourceManagerV1);
 
 #[cfg(test)]
