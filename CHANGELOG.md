@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.6.2](https://github.com/samuelba/kirie/compare/v0.6.1...v0.6.2) (2026-12-11)
+
+
+### Bug Fixes
+
+* **capture:** leave the pointer out of COSMIC screenshots ([26be1f5](https://github.com/samuelba/kirie/commit/26be1f5d86afc53b363f903fbcf84a5b26437c9c))
+* **capture:** leave the pointer out of COSMIC screenshots ([6c460a8](https://github.com/samuelba/kirie/commit/6c460a8ca2a354645497e18103b005bae969c8b9))
+* **deps:** bump serde_json and yanked crates to clear cargo-deny advisories ([08640f6](https://github.com/samuelba/kirie/commit/08640f681fd81253dce3c6904488be4d47a401db))
+
 ## [0.6.1](https://github.com/samuelba/kirie/compare/v0.6.0...v0.6.1) (2026-12-06)
 
 
