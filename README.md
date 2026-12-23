@@ -71,7 +71,8 @@ windows, a click does. With several screens, **Take all screens** takes them tog
 does.
 A loupe beside the pointer shows the pixels around it, magnified, with
 its position and color, so edges land on the exact pixel. Then mark it up with the toolbar under
-the selection.
+the selection. Took the wrong window? The dashed square with a cross in the toolbar (Ctrl+Shift+A)
+clears the selection, and you pick again on the same screenshot.
 
 | Key | Does |
 |---|---|
@@ -80,6 +81,7 @@ the selection.
 | Ctrl+Shift+S | Save it where you choose, as PNG, JPEG, WebP or a `.kirie` project |
 | Ctrl+E | Open it in the editor, with its marks still editable |
 | Ctrl+A | Select every screen |
+| Ctrl+Shift+A | Clear the selection and pick another on the same screenshot |
 | Arrow keys | Move the selection (with Shift: by 10) |
 | Ctrl+Z, Ctrl+Shift+Z | Undo, redo |
 | Esc | Put the tool down, then cancel |

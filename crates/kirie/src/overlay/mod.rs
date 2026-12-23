@@ -503,8 +503,23 @@ impl Overlay {
                     self.region.select(screen.area);
                 }
             }
+            region::Event::Clear => self.clear_region(),
             region::Event::ToggleRemember => self.region.toggle_remember(),
         }
+    }
+
+    /// Back to picking a region on the same screenshot. The marks stay, as they do when a drag
+    /// outside the selection draws a new one.
+    fn clear_region(&mut self) {
+        if self.busy || self.toolbar.dragging() || self.region.rect().is_none() {
+            return;
+        }
+        // The picker hides with the toolbar, and while it is open the overlay's keys are off.
+        self.annotator.picker = None;
+        self.annotator.pick_tool(None);
+        self.tool = None;
+        self.drawing = None;
+        self.region.clear();
     }
 
     /// Keeps the choice for later screenshots, on top of whatever else was set meanwhile.
@@ -906,6 +921,9 @@ fn key(event: Event, status: event::Status, _: window::Id) -> Option<Message> {
         }
         keyboard::Key::Character("z") if command => Some(Message::Annotate(Change::Undo)),
         keyboard::Key::Character("y") if command => Some(Message::Annotate(Change::Redo)),
+        keyboard::Key::Character("a") if command && modifiers.shift() => {
+            Some(Message::Region(region::Event::Clear))
+        }
         keyboard::Key::Character("a") if command => Some(Message::Region(region::Event::SelectAll)),
         keyboard::Key::Character("s") if command && modifiers.shift() => {
             Some(Message::Finish(Action::SaveAs))
@@ -1032,22 +1050,94 @@ mod tests {
         }
     }
 
+    fn pressed(letter: &str, modifiers: keyboard::Modifiers) -> Event {
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: keyboard::Key::Character(letter.into()),
+            modified_key: keyboard::Key::Character(letter.into()),
+            physical_key: keyboard::key::Physical::Unidentified(
+                keyboard::key::NativeCode::Unidentified,
+            ),
+            location: keyboard::Location::Standard,
+            modifiers,
+            text: None,
+            repeat: false,
+        })
+    }
+
+    /// An overlay with a selection, a tool in hand and a few marks.
+    fn marked_up() -> Overlay {
+        let frame = Frame {
+            output: kirie_capture::Output {
+                logical: geometry::Rect::new(0, 0, 1000, 800),
+                ..kirie_capture::Output::default()
+            },
+            image: ::image::RgbaImage::new(1000, 800),
+        };
+        let outcome = Arc::new(Mutex::new(Outcome::Canceled));
+        let (overlay, _) =
+            Overlay::boot(vec![frame], Vec::new(), Action::Copy, Host::Window, outcome);
+        overlay.with_demo()
+    }
+
+    #[test]
+    fn clearing_the_selection_starts_over_on_the_same_screenshot() {
+        let mut overlay = marked_up();
+        let marks = overlay.document().shapes().count();
+        let _ = overlay.update(Message::Annotate(Change::EditColor(picker::Target::New)));
+        assert!(overlay.annotator.picker.is_some());
+        let _ = overlay.update(Message::Region(region::Event::Clear));
+        assert_eq!(overlay.region.rect(), None);
+        assert_eq!(overlay.tool, None);
+        assert!(overlay.annotator.picked.is_empty());
+        assert!(
+            overlay.annotator.picker.is_none(),
+            "a hidden picker would keep the keyboard"
+        );
+        assert!(overlay.toolbar_place().is_none());
+        assert_eq!(overlay.document().shapes().count(), marks);
+
+        let (from, to) = (Point::new(300.0, 300.0), Point::new(500.0, 400.0));
+        for pointer in [
+            Pointer::Pressed(from),
+            Pointer::Moved(to),
+            Pointer::Released(to),
+        ] {
+            let _ = overlay.update(Message::Pointer(pointer));
+        }
+        assert_eq!(
+            overlay.region.rect(),
+            Some(Rectangle::new(from, Size::new(200.0, 100.0)))
+        );
+    }
+
+    #[test]
+    fn the_selection_stays_while_it_is_being_saved() {
+        let mut overlay = marked_up();
+        overlay.busy = true;
+        let _ = overlay.update(Message::Region(region::Event::Clear));
+        assert!(overlay.region.rect().is_some());
+    }
+
+    #[test]
+    fn ctrl_a_selects_everything_and_with_shift_nothing() {
+        let id = window::Id::unique();
+        let press = |modifiers| key(pressed("a", modifiers), event::Status::Ignored, id);
+        assert!(matches!(
+            press(keyboard::Modifiers::CTRL),
+            Some(Message::Region(region::Event::SelectAll))
+        ));
+        assert!(matches!(
+            press(keyboard::Modifiers::CTRL | keyboard::Modifiers::SHIFT),
+            Some(Message::Region(region::Event::Clear))
+        ));
+    }
+
     #[test]
     fn every_tool_key_picks_its_tool() {
         let id = window::Id::unique();
         for tool in Tool::ALL {
             let letter = tool.key().to_string();
-            let pressed = Event::Keyboard(keyboard::Event::KeyPressed {
-                key: keyboard::Key::Character(letter.as_str().into()),
-                modified_key: keyboard::Key::Character(letter.as_str().into()),
-                physical_key: keyboard::key::Physical::Unidentified(
-                    keyboard::key::NativeCode::Unidentified,
-                ),
-                location: keyboard::Location::Standard,
-                modifiers: keyboard::Modifiers::empty(),
-                text: None,
-                repeat: false,
-            });
+            let pressed = pressed(&letter, keyboard::Modifiers::empty());
             assert!(
                 matches!(
                     key(pressed, event::Status::Ignored, id),
