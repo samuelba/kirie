@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/samuelba/kirie/compare/v0.6.2...v0.7.0) (2026-12-23)
+
+
+### Features
+
+* **overlay:** clear the selection to pick another on the same screenshot (@samuelba) ([a7ed881](https://github.com/samuelba/kirie/commit/a7ed88183ddd61b55c49d56f657c66cff9cb47ef))
+
 ## [0.6.2](https://github.com/samuelba/kirie/compare/v0.6.1...v0.6.2) (2026-12-11)
 
 
