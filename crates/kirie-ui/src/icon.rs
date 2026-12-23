@@ -74,6 +74,7 @@ icons! {
     Shadow => "shadow",
     Grip => "grip-vertical",
     Crop => "crop",
+    Deselect => "square-dashed-x",
     Expand => "expand",
     Pin => "pin",
     Pipette => "pipette",

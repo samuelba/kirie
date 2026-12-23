@@ -17,6 +17,8 @@ pub enum Event {
     SelectAll,
     /// Selects the screen with this index.
     SelectScreen(usize),
+    /// Selects nothing, to pick another region on the same screenshot.
+    Clear,
     /// Keeps the region for the next screenshot, or forgets it.
     ToggleRemember,
 }
@@ -66,6 +68,12 @@ impl Region {
     /// Selects `area`, forgetting the remembered region if it differs.
     pub fn select(&mut self, area: Rectangle) {
         self.selection = Selection::selected(area);
+        self.keep_remembered();
+    }
+
+    /// Selects nothing, ending the gesture under way and forgetting the remembered region.
+    pub fn clear(&mut self) {
+        self.selection = Selection::default();
         self.keep_remembered();
     }
 
@@ -250,6 +258,37 @@ mod tests {
         region.toggle_remember();
         assert!(!region.is_remembered());
         assert_eq!(region.rect().map(|rect| rect.x), Some(1915.0));
+    }
+
+    #[test]
+    fn clearing_leaves_nothing_selected_and_the_next_drag_draws_anew() {
+        let mut region = Region::of(SCREEN);
+        region.toggle_remember();
+        region.clear();
+        assert_eq!(region.rect(), None);
+        assert!(!region.is_remembered(), "clearing changes the region");
+        let (from, to) = (Point::new(2000.0, 100.0), Point::new(2300.0, 300.0));
+        region.follow(Pointer::Pressed(from), REACH, DESKTOP, |_| None);
+        region.follow(Pointer::Moved(to), REACH, DESKTOP, |_| None);
+        region.follow(Pointer::Released(to), REACH, DESKTOP, |_| None);
+        assert_eq!(
+            region.rect(),
+            Some(Rectangle::new(from, Size::new(300.0, 200.0)))
+        );
+    }
+
+    #[test]
+    fn clearing_ends_the_gesture_under_way() {
+        let mut region = Region::of(SCREEN);
+        let inside = Point::new(2500.0, 500.0);
+        region.follow(Pointer::Pressed(inside), REACH, DESKTOP, |_| None);
+        region.clear();
+        assert!(!region.dragging());
+        region.follow(Pointer::Moved(Point::ORIGIN), REACH, DESKTOP, |_| None);
+        region.follow(Pointer::Released(Point::ORIGIN), REACH, DESKTOP, |_| {
+            panic!("the release of a cleared gesture is not a click")
+        });
+        assert_eq!(region.rect(), None);
     }
 
     #[test]

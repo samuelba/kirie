@@ -278,12 +278,19 @@ impl Overlay {
             self.region.is_remembered(),
             Some(Message::Region(region::Event::ToggleRemember)),
         );
+        let clear = icon_button(
+            Icon::Deselect,
+            "Clear the selection to pick another (Ctrl+Shift+A)",
+            palette,
+            false,
+            Some(Message::Region(region::Event::Clear)),
+        );
         let main = row![
             tools,
             divider(palette),
             history,
             divider(palette),
-            remember,
+            row![clear, remember].spacing(2),
             divider(palette),
             self.actions()
         ]
