@@ -5,8 +5,7 @@
 
 ### Bug Fixes
 
-* find the latest release with wget2 when installing ([a938bf6](https://github.com/samuelba/kirie/commit/a938bf672b64565f9e7734d53a0874edf54d6081))
-* find the latest release with wget2 when installing ([7894851](https://github.com/samuelba/kirie/commit/78948512239350a6f6bda8a3bae87f481f4aa52d))
+* find the latest release with wget2 when installing (@samuelba) ([7894851](https://github.com/samuelba/kirie/commit/78948512239350a6f6bda8a3bae87f481f4aa52d))
 
 ## [0.7.0](https://github.com/samuelba/kirie/compare/v0.6.2...v0.7.0) (2026-12-23)
 
