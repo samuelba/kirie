@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.1](https://github.com/samuelba/kirie/compare/v0.7.0...v0.7.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* find the latest release with wget2 when installing (@samuelba) ([7894851](https://github.com/samuelba/kirie/commit/78948512239350a6f6bda8a3bae87f481f4aa52d))
+
 ## [0.7.0](https://github.com/samuelba/kirie/compare/v0.6.2...v0.7.0) (2026-12-23)
 
 
